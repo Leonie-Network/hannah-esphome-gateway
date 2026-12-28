@@ -1,0 +1,61 @@
+# Hannah ESPHome Gateway
+
+Use ESPHome voice devices (for example the Home Assistant Voice PE) as satellites of
+[Hannah](https://github.com/NurPech/hannah).
+
+> **Experimental. Not yet tried with any real voice device.** The maintainer has none.
+> If you have one, please try it and open an issue with the log (`--debug`), whether it works or not.
+
+```
+ESPHome device  <── native API ──  gateway  ── gRPC ──>  Hannah Core
+                <── HTTP (audio) ──
+```
+
+## Requirements
+
+- **A Hannah Core release newer than 0.111.1.** Older versions switch off their own UDP server
+  as soon as the gateway connects, and your Hannah satellites stop working.
+- An ESPHome device with the `voice_assistant` component and its API encryption key.
+- Python 3.12 or newer, or Docker.
+
+A device serves only one voice client: remove it from Home Assistant, or disable its assistant there.
+
+## Setup
+
+```bash
+python -m venv venv && . venv/bin/activate
+pip install -r requirements.txt
+cp config.example.yaml config.yaml   # edit it
+python main.py --probe               # checks the connection to your devices, needs no Hannah
+python main.py
+```
+
+With Docker:
+
+```bash
+docker build -t hannah-esphome-gateway .
+docker run -d --network host -v ./config.yaml:/config/config.yaml:ro hannah-esphome-gateway
+```
+
+After the first start, assign each device a room in Hannah, as for any other satellite.
+
+## What works
+
+| | |
+|---|---|
+| Wake word or button, spoken command, spoken answer | implemented |
+| Announcements and notifications | implemented |
+| Volume, mute, do-not-disturb | not yet |
+| Follow-up questions without a new wake word | not yet |
+| Device discovery (mDNS) | not yet, list the devices in the config |
+| Timers, LED states, "Hey Hannah" wake word | not yet |
+
+Because the gateway does not report the end of a playback yet, Hannah waits for a safety timeout
+after an announcement, and may skip a second one that follows right away.
+
+## Development
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```

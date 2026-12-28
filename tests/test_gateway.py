@@ -1,0 +1,119 @@
+import asyncio
+import io
+import wave
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from aioesphomeapi import VoiceAssistantEventType as Event
+from aioesphomeapi import VoiceAssistantFeature as Feature
+
+from esphome_gateway import config
+from esphome_gateway.audio import Endpoint, Endpointer, resample
+from esphome_gateway.core import CoreLink
+from esphome_gateway.device import VoiceDevice, device_id_from_mac
+from esphome_gateway.media import MediaServer
+
+FRAME = 960  # 30 ms
+SPEECH = b"\x01" * FRAME
+SILENCE = b"\x00" * FRAME
+
+
+def endpointer(**kwargs):
+    return Endpointer(lambda frame, rate: frame[0] == 1, **kwargs)
+
+
+def test_silence_after_speech_ends_the_command():
+    detector = endpointer(silence_ms=90)
+    assert detector.feed(SPEECH * 3) is Endpoint.LISTENING
+    assert detector.feed(SILENCE * 2) is Endpoint.LISTENING
+    assert detector.feed(SILENCE) is Endpoint.FINISHED
+
+
+def test_nobody_speaking_gives_up():
+    assert endpointer(no_speech_s=0.09).feed(SILENCE * 3) is Endpoint.NO_SPEECH
+
+
+def test_long_speech_is_cut_off():
+    assert endpointer(max_s=0.15).feed(SPEECH * 5) is Endpoint.FINISHED
+
+
+def test_resample_changes_the_length():
+    assert len(resample(b"\x00\x00" * 24000, 24000)) == 32000
+
+
+def test_media_server_serves_wav():
+    server = MediaServer("192.168.1.10", 8098)
+    url = server.add(b"\x00\x00" * 160, 16000)
+    assert url.startswith("http://192.168.1.10:8098/audio/")
+    with wave.open(io.BytesIO(server.get(url.rsplit("/", 1)[1]))) as wav:
+        assert (wav.getframerate(), wav.getnframes()) == (16000, 160)
+
+
+def test_config_needs_devices_and_an_advertise_host():
+    with pytest.raises(ValueError):
+        config.parse({"http": {"advertise_host": "h"}})
+    with pytest.raises(ValueError):
+        config.parse({"devices": [{"host": "d"}]})
+
+
+def test_device_id_matches_hannah_satellites():
+    assert device_id_from_mac("E0:72:A1:D0:1A:DC") == "e072a1d01adc"
+
+
+def make_device(features=Feature.VOICE_ASSISTANT, reply=None):
+    core = MagicMock()
+    core.submit_audio = AsyncMock(return_value=reply)
+    media = MagicMock()
+    media.add.return_value = "http://gateway/audio/a.wav"
+    client = MagicMock()
+    device = VoiceDevice(config.DeviceConfig("d"), config.SpeechConfig(), core, media, client=client)
+    device.device_id, device.features = "aabb", features
+    return device, core, client
+
+
+def events(client):
+    return [call.args[0] for call in client.send_voice_assistant_event.call_args_list]
+
+
+def test_a_command_is_answered_with_a_url():
+    reply = SimpleNamespace(transcript="Licht an", answer="Ok", audio_pcm=b"\x00\x00", sample_rate=24000)
+
+    async def scenario():
+        device, core, client = make_device(reply=reply)
+        await device.handle_start("c", 0, None, "hey")
+        await device.handle_audio(b"\x00\x00" * 160)
+        await device.handle_stop(False)  # the device ended the audio
+        await device._turn
+        return core, client
+
+    core, client = asyncio.run(scenario())
+    core.submit_audio.assert_awaited_once_with("aabb", b"\x00\x00" * 160)
+    assert events(client)[-3:] == [
+        Event.VOICE_ASSISTANT_TTS_START, Event.VOICE_ASSISTANT_TTS_END, Event.VOICE_ASSISTANT_RUN_END]
+    assert client.send_voice_assistant_event.call_args_list[-2].args[1] == {"url": "http://gateway/audio/a.wav"}
+
+
+def test_an_aborted_command_is_not_sent_to_core():
+    async def scenario():
+        device, core, _ = make_device()
+        await device.handle_start("c", 0, None, None)
+        await device.handle_audio(b"\x00\x00" * 160)
+        await device.handle_stop(True)
+        return core
+
+    asyncio.run(scenario()).submit_audio.assert_not_called()
+
+
+def test_announcements_play_once_complete():
+    async def scenario():
+        link = CoreLink("core:50051", "gw")
+        link._online["aabb"] = "d"
+        on_play = AsyncMock()
+        for chunk, last in ((b"ab", False), (b"cd", True)):
+            link.collect(SimpleNamespace(device_id="aabb", audio_pcm=chunk, is_last=last, sample_rate=16000), on_play)
+        link.collect(SimpleNamespace(device_id="other", audio_pcm=b"x", is_last=True, sample_rate=16000), on_play)
+        await asyncio.sleep(0)
+        return on_play
+
+    asyncio.run(scenario()).assert_awaited_once_with("aabb", b"abcd", 16000)
