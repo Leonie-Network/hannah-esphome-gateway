@@ -30,17 +30,15 @@ python main.py --probe               # checks the connection to your devices, ne
 python main.py
 ```
 
-With Docker: put your `config.yaml` into a directory on the Docker host (default
-`/opt/hannah-esphome-gateway`, other path: `CONFIG_DIR`) and start the stack from `docker-compose.yml`:
+With Docker, using the published image (`latest` follows `main`):
 
 ```bash
-docker compose up -d
-docker compose run --rm gateway python main.py --config /config/config.yaml --probe
+docker run -d --restart unless-stopped -p 8098:8098 -v /path/to/config:/config:ro ghcr.io/leonie-network/hannah-esphome-gateway
 ```
 
-Set `http.advertise_host` to the IP of the Docker host. Use IP addresses for the devices:
-`.local` names do not resolve inside the container. The image tag `latest` follows `main`,
-`TAG` picks another one.
+Put your `config.yaml` into `/path/to/config`. Set `http.advertise_host` to the address under which
+the devices reach the container. Use IP addresses for the devices: `.local` names do not resolve
+inside the container.
 
 After the first start, assign each device a room in Hannah, as for any other satellite.
 
