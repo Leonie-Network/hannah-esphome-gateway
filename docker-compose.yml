@@ -1,0 +1,10 @@
+services:
+  gateway:
+    image: ghcr.io/leonie-network/hannah-esphome-gateway:${TAG:-latest}
+    pull_policy: always
+    ports:
+      - "8098:8098" # devices fetch spoken answers from here, see http.listen_port
+    volumes:
+      # a directory on the Docker host that holds config.yaml
+      - ${CONFIG_DIR:-/opt/hannah-esphome-gateway}:/config:ro
+    restart: unless-stopped
