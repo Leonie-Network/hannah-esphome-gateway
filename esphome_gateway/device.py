@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 
 import webrtcvad
-from aioesphomeapi import APIClient, APIConnectionError, ReconnectLogic
+from aioesphomeapi import (APIClient, APIConnectionError, InvalidEncryptionKeyAPIError,
+                           ReconnectLogic, RequiresEncryptionAPIError, ResolveAPIError)
 from aioesphomeapi import VoiceAssistantEventType as Event
 from aioesphomeapi import VoiceAssistantFeature as Feature
 
 from . import __version__
-from .audio import SAMPLE_RATE, Endpoint, Endpointer, resample
+from .audio import SAMPLE_RATE, Endpoint, Endpointer, levels, resample
 from .config import DeviceConfig, SpeechConfig
 from .core import CoreLink
 from .media import MediaServer, local_address_towards
@@ -21,6 +23,21 @@ _ANNOUNCE_TIMEOUT_S = 120.0
 _SPEAKER_CHUNK = 1024
 # Slack on the audio-based limits before the clock ends a turn
 _WATCHDOG_MARGIN_S = 2.0
+# A device fetches its audio right away, or not at all
+_FETCH_CHECK_S = 10.0
+# Speech that stays below this peak is hardly recognisable
+_QUIET_PEAK_DBFS = -30.0
+
+
+def explain(error: Exception) -> str:
+    """What the user can do about a failed connection."""
+    if isinstance(error, InvalidEncryptionKeyAPIError):
+        return "wrong encryption key: use api.encryption.key from the device's ESPHome config"
+    if isinstance(error, RequiresEncryptionAPIError):
+        return "the device needs an encryption key: set encryption_key in the gateway config"
+    if isinstance(error, ResolveAPIError):
+        return "the name does not resolve: try the IP address"
+    return str(error)
 
 
 def device_id_from_mac(mac: str) -> str:
@@ -46,13 +63,14 @@ class VoiceDevice:
         self._turn: asyncio.Task | None = None
         self._watchdog: asyncio.Task | None = None
         self._local_address = ""
+        self._problem = ""
         self._unsubscribe = None
         self._reconnect: ReconnectLogic | None = None
 
     async def start(self) -> None:
         self._reconnect = ReconnectLogic(
             client=self.client, on_connect=self.on_connect, on_disconnect=self.on_disconnect,
-            zeroconf_instance=self._zeroconf)
+            zeroconf_instance=self._zeroconf, on_connect_error=self.on_connect_error)
         await self._reconnect.start()
 
     async def stop(self) -> None:
@@ -60,7 +78,14 @@ class VoiceDevice:
             await self._reconnect.stop()
         await self.client.disconnect()
 
+    async def on_connect_error(self, error: Exception) -> None:
+        problem = explain(error)
+        if problem != self._problem:  # it retries forever, say it once
+            self._problem = problem
+            log.warning("%s: cannot connect: %s", self._config.host, problem)
+
     async def on_connect(self) -> None:
+        self._problem = ""
         try:
             info = await self.client.device_info()
         except APIConnectionError as exc:
@@ -131,11 +156,32 @@ class VoiceDevice:
 
     def _finish(self, state: Endpoint) -> None:
         self._endpointer = None
+        self._report_audio(state)
         if state is Endpoint.NO_SPEECH:
             self._error("stt-no-text-recognized", "no speech")
             return
         self.client.send_voice_assistant_event(Event.VOICE_ASSISTANT_STT_VAD_END, None)
         self._turn = asyncio.create_task(self._answer(bytes(self._audio)))
+
+    def _report_audio(self, state: Endpoint) -> None:
+        peak, average = levels(self._audio)
+        log.info("%s: %.1f s of audio, peak %.0f dBFS, average %.0f dBFS", self.device_id,
+                 len(self._audio) / 2 / SAMPLE_RATE, peak, average)
+        if state is not Endpoint.NO_SPEECH or not self._audio:
+            return
+        if peak == -math.inf:
+            log.warning("%s: only silence, check the microphone pins and channel", self.device_id)
+        elif peak < _QUIET_PEAK_DBFS:
+            log.warning("%s: no speech and very quiet, try a higher gain_factor for the microphone",
+                        self.device_id)
+
+    def _expect_fetch(self, url: str) -> None:
+        def check() -> None:
+            if not self._media.was_fetched(url):
+                log.warning("%s: the device did not fetch %s; if it cannot reach that address, "
+                            "set http.advertise_host", self.device_id, url)
+
+        asyncio.get_running_loop().call_later(_FETCH_CHECK_S, check)
 
     def _cancel_turn(self) -> None:
         self._endpointer = None
@@ -169,6 +215,7 @@ class VoiceDevice:
             else:
                 url = self._media.add(reply.audio_pcm, reply.sample_rate, self._local_address)
                 send(Event.VOICE_ASSISTANT_TTS_END, {"url": url})
+                self._expect_fetch(url)
         send(Event.VOICE_ASSISTANT_RUN_END, None)
 
     # ── Audio output ─────────────────────────────────────────────────────
@@ -189,8 +236,10 @@ class VoiceDevice:
             if self.features & Feature.SPEAKER:
                 await self._stream(pcm, sample_rate)
             elif self.features & Feature.ANNOUNCE:
+                url = self._media.add(pcm, sample_rate, self._local_address)
+                self._expect_fetch(url)
                 await self.client.send_voice_assistant_announcement_await_response(
-                    self._media.add(pcm, sample_rate, self._local_address), _ANNOUNCE_TIMEOUT_S)
+                    url, _ANNOUNCE_TIMEOUT_S)
             else:
                 log.warning("%s: this device cannot play announcements", self.device_id)
         except (APIConnectionError, asyncio.TimeoutError) as exc:

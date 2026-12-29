@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import math
 import wave
 from array import array
 from enum import Enum
@@ -57,6 +58,19 @@ class Endpointer:
             if not self._heard_speech and self._elapsed_ms >= self._no_speech_ms:
                 return Endpoint.NO_SPEECH
         return Endpoint.LISTENING
+
+
+def levels(pcm: bytes) -> tuple[float, float]:
+    """Peak and average (RMS) level in dBFS; -inf for pure silence."""
+    samples = array("h", pcm[: len(pcm) // 2 * 2])
+    if not samples:
+        return -math.inf, -math.inf
+
+    def dbfs(value: float) -> float:
+        return 20 * math.log10(value / 32768) if value else -math.inf
+
+    peak = max(max(samples), -min(samples))
+    return dbfs(peak), dbfs(math.sqrt(sum(s * s for s in samples) / len(samples)))
 
 
 def to_wav(pcm: bytes, sample_rate: int) -> bytes:
