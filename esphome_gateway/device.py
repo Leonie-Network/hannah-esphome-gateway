@@ -1,0 +1,179 @@
+"""One ESPHome voice device."""
+from __future__ import annotations
+
+import asyncio
+import logging
+
+import webrtcvad
+from aioesphomeapi import APIClient, APIConnectionError, ReconnectLogic
+from aioesphomeapi import VoiceAssistantEventType as Event
+from aioesphomeapi import VoiceAssistantFeature as Feature
+
+from . import __version__
+from .audio import SAMPLE_RATE, Endpoint, Endpointer, resample
+from .config import DeviceConfig, SpeechConfig
+from .core import CoreLink
+from .media import MediaServer
+
+log = logging.getLogger(__name__)
+
+_ANNOUNCE_TIMEOUT_S = 120.0
+_SPEAKER_CHUNK = 1024
+
+
+def device_id_from_mac(mac: str) -> str:
+    """The same form Hannah satellites use: lower case, no separators."""
+    return mac.replace(":", "").replace("-", "").lower()
+
+
+class VoiceDevice:
+    def __init__(self, config: DeviceConfig, speech: SpeechConfig, core: CoreLink, media: MediaServer,
+                 client: APIClient | None = None, zeroconf=None):
+        self._config = config
+        self._speech = speech
+        self._core = core
+        self._media = media
+        self._zeroconf = zeroconf
+        self.client = client or APIClient(
+            config.host, config.port, "", noise_psk=config.encryption_key or None,
+            client_info=f"hannah-esphome-gateway {__version__}", zeroconf_instance=zeroconf)
+        self.device_id = ""
+        self.features = 0
+        self._endpointer: Endpointer | None = None
+        self._audio = bytearray()
+        self._turn: asyncio.Task | None = None
+        self._unsubscribe = None
+        self._reconnect: ReconnectLogic | None = None
+
+    async def start(self) -> None:
+        self._reconnect = ReconnectLogic(
+            client=self.client, on_connect=self.on_connect, on_disconnect=self.on_disconnect,
+            zeroconf_instance=self._zeroconf)
+        await self._reconnect.start()
+
+    async def stop(self) -> None:
+        if self._reconnect:
+            await self._reconnect.stop()
+        await self.client.disconnect()
+
+    async def on_connect(self) -> None:
+        try:
+            info = await self.client.device_info()
+        except APIConnectionError as exc:
+            log.warning("%s: no device info: %s", self._config.host, exc)
+            return
+        self.features = info.voice_assistant_feature_flags_compat(self.client.api_version)
+        if not self.features & Feature.VOICE_ASSISTANT:
+            log.warning("%s (%s, ESPHome %s) has no voice assistant, ignoring it",
+                        info.name, self._config.host, info.esphome_version)
+            return
+        self.device_id = device_id_from_mac(info.mac_address)
+        self._unsubscribe = self.client.subscribe_voice_assistant(
+            handle_start=self.handle_start,
+            handle_stop=self.handle_stop,
+            handle_audio=self.handle_audio,
+            handle_announcement_finished=self.handle_announcement_finished,
+        )
+        log.info("%s connected: %s, ESPHome %s", info.name, self.device_id, info.esphome_version)
+        await self._core.satellite_online(self.device_id, self._config.host)
+
+    async def on_disconnect(self, expected: bool) -> None:
+        self._cancel_turn()
+        self._unsubscribe = None
+        if self.device_id:
+            log.info("%s disconnected", self.device_id)
+            await self._core.satellite_gone(self.device_id)
+
+    # ── Voice pipeline ───────────────────────────────────────────────────
+
+    async def handle_start(self, conversation_id, flags, audio_settings, wake_word_phrase) -> int:
+        self._cancel_turn()
+        vad = webrtcvad.Vad(self._speech.vad_aggressiveness)
+        self._endpointer = Endpointer(
+            vad.is_speech, self._speech.silence_ms, self._speech.no_speech_s, self._speech.max_s)
+        self._audio = bytearray()
+        self.client.send_voice_assistant_event(Event.VOICE_ASSISTANT_RUN_START, None)
+        self.client.send_voice_assistant_event(Event.VOICE_ASSISTANT_STT_START, None)
+        log.info("%s: listening (%s)", self.device_id, wake_word_phrase or "button")
+        return 0  # no UDP port: audio comes over the API connection
+
+    async def handle_audio(self, data: bytes, data2: bytes | None = None) -> None:
+        if self._endpointer is None:
+            return
+        self._audio += data
+        state = self._endpointer.feed(data)
+        if state is not Endpoint.LISTENING:
+            self._finish(state)
+
+    async def handle_stop(self, abort: bool) -> None:
+        if abort:
+            self._cancel_turn()
+        elif self._endpointer is not None:
+            self._finish(Endpoint.FINISHED)
+
+    def _finish(self, state: Endpoint) -> None:
+        self._endpointer = None
+        if state is Endpoint.NO_SPEECH:
+            self._error("stt-no-text-recognized", "no speech")
+            return
+        self.client.send_voice_assistant_event(Event.VOICE_ASSISTANT_STT_VAD_END, None)
+        self._turn = asyncio.create_task(self._answer(bytes(self._audio)))
+
+    def _cancel_turn(self) -> None:
+        self._endpointer = None
+        if self._turn and not self._turn.done():
+            self._turn.cancel()
+        self._turn = None
+
+    def _error(self, code: str, message: str) -> None:
+        send = self.client.send_voice_assistant_event
+        send(Event.VOICE_ASSISTANT_ERROR, {"code": code, "message": message})
+        send(Event.VOICE_ASSISTANT_RUN_END, None)
+
+    async def _answer(self, pcm: bytes) -> None:
+        send = self.client.send_voice_assistant_event
+        try:
+            reply = await self._core.submit_audio(self.device_id, pcm)
+        except Exception as exc:  # the device must leave its "thinking" state in any case
+            log.error("%s: Core did not answer: %s", self.device_id, exc)
+            self._error("intent-failed", "Hannah did not answer")
+            return
+        send(Event.VOICE_ASSISTANT_STT_END, {"text": reply.transcript})
+        send(Event.VOICE_ASSISTANT_INTENT_START, None)
+        send(Event.VOICE_ASSISTANT_INTENT_END, None)
+        if reply.audio_pcm:
+            send(Event.VOICE_ASSISTANT_TTS_START, {"text": reply.answer})
+            if self.features & Feature.SPEAKER:
+                await self._stream(reply.audio_pcm, reply.sample_rate)
+            else:
+                url = self._media.add(reply.audio_pcm, reply.sample_rate)
+                send(Event.VOICE_ASSISTANT_TTS_END, {"url": url})
+        send(Event.VOICE_ASSISTANT_RUN_END, None)
+
+    # ── Audio output ─────────────────────────────────────────────────────
+
+    async def _stream(self, pcm: bytes, sample_rate: int) -> None:
+        """For devices with a plain speaker: send the audio over the API, at playback speed."""
+        send = self.client.send_voice_assistant_event
+        pcm = resample(pcm, sample_rate)
+        send(Event.VOICE_ASSISTANT_TTS_STREAM_START, None)
+        for offset in range(0, len(pcm), _SPEAKER_CHUNK):
+            self.client.send_voice_assistant_audio(pcm[offset:offset + _SPEAKER_CHUNK])
+            await asyncio.sleep(_SPEAKER_CHUNK / 2 / SAMPLE_RATE * 0.9)
+        send(Event.VOICE_ASSISTANT_TTS_STREAM_END, None)
+
+    async def play(self, pcm: bytes, sample_rate: int) -> None:
+        """An announcement Core started on its own."""
+        try:
+            if self.features & Feature.SPEAKER:
+                await self._stream(pcm, sample_rate)
+            elif self.features & Feature.ANNOUNCE:
+                await self.client.send_voice_assistant_announcement_await_response(
+                    self._media.add(pcm, sample_rate), _ANNOUNCE_TIMEOUT_S)
+            else:
+                log.warning("%s: this device cannot play announcements", self.device_id)
+        except (APIConnectionError, asyncio.TimeoutError) as exc:
+            log.warning("%s: announcement failed: %s", self.device_id, exc)
+
+    async def handle_announcement_finished(self, finished) -> None:
+        log.debug("%s: announcement finished", self.device_id)

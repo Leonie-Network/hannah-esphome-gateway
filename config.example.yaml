@@ -1,0 +1,20 @@
+gateway:
+  id: esphome-gateway            # shown in the Hannah Core log
+
+hannah:
+  address: "127.0.0.1:50051"     # gRPC address of Hannah Core
+
+http:
+  listen_port: 8098              # devices fetch spoken answers from here
+  advertise_host: "192.168.1.10" # IP of this host as the devices reach it
+
+devices:
+  - host: "voice-pe.local"       # IP or host name of the ESPHome device
+    # port: 6053
+    encryption_key: ""           # api.encryption.key from the device's ESPHome config
+
+# speech:
+#   silence_ms: 800              # silence that ends a command
+#   no_speech_s: 5               # give up if nobody speaks
+#   max_s: 15                    # hard limit per command
+#   vad_aggressiveness: 2        # 0 (lenient) to 3 (strict)

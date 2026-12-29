@@ -1,0 +1,15 @@
+# ESPHome native API client
+aioesphomeapi>=46,<47
+
+# Hannah Core gRPC API
+hannah-proto>=5.7.0,<6
+hannah-grpc-lib>=0.13.0,<0.14.0
+grpcio>=1.84.0
+protobuf>=7.35.0
+
+# Audio and serving
+aiohttp>=3.10
+webrtcvad-wheels>=2.0.14
+
+# Config
+pyyaml>=6.0
