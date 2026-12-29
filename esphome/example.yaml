@@ -17,6 +17,7 @@ substitutions:
   pin_amp_bclk: GPIO16
   pin_amp_data: GPIO17
   pin_mute_button: GPIO9
+  pin_talk_button: GPIO7
   pin_volume_up: GPIO10
   pin_volume_down: GPIO11
   pin_ring: GPIO48
@@ -123,7 +124,8 @@ micro_wake_word:
   models:
     - model: okay_nabu
   on_wake_word_detected:
-    - voice_assistant.start:
+    - script.execute:
+        id: talk
         wake_word: !lambda return wake_word;
 
 voice_assistant:
@@ -170,6 +172,16 @@ binary_sensor:
       inverted: true
     on_press:
       - switch.toggle: mute
+  - platform: gpio
+    name: Talk Button
+    pin:
+      number: ${pin_talk_button}
+      mode: INPUT_PULLUP
+      inverted: true
+    on_press:
+      - script.execute:
+          id: talk
+          wake_word: ""
   - platform: gpio
     name: Volume Up
     pin:
@@ -274,6 +286,29 @@ light:
 # The colours of a Hannah satellite
 # ESPHome scales red/green/blue up to full, only color_brightness dims them
 script:
+  # A device does not listen while it plays: stop the sound first, so "stop" can be said to an alarm
+  - id: talk
+    mode: single
+    parameters:
+      wake_word: string
+    then:
+      - if:
+          condition:
+            media_player.is_announcing:
+          then:
+            - media_player.stop:
+                id: player
+                announcement: true
+            - wait_until:
+                condition:
+                  and:
+                    - not:
+                        media_player.is_announcing:
+                    - not:
+                        voice_assistant.is_running:
+                timeout: 2s
+      - voice_assistant.start:
+          wake_word: !lambda return wake_word;
   # 10 % per key press, on the same curve as Hannah: ESPHome's volume is linear in dB (-49..0 dB)
   - id: volume_step
     parameters:

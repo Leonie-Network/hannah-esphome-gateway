@@ -83,6 +83,18 @@ def to_wav(pcm: bytes, sample_rate: int) -> bytes:
     return out.getvalue()
 
 
+def from_wav(data: bytes) -> tuple[bytes, int]:
+    """Mono 16-bit PCM and its sample rate; of a stereo file the left channel."""
+    with wave.open(io.BytesIO(data), "rb") as wav:
+        channels, rate = wav.getnchannels(), wav.getframerate()
+        if wav.getsampwidth() != 2:
+            raise ValueError("only 16-bit WAV files can be played")
+        pcm = wav.readframes(wav.getnframes())
+    if channels > 1:
+        pcm = array("h", pcm)[::channels].tobytes()
+    return pcm, rate
+
+
 def resample(pcm: bytes, source_rate: int, target_rate: int = SAMPLE_RATE) -> bytes:
     """Linear interpolation, good enough for speech on a small speaker."""
     if source_rate == target_rate or not pcm:

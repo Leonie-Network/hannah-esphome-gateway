@@ -20,6 +20,10 @@ http:
 #   username: ""
 #   password: ""
 
+# assets:                        # Hannah's asset server, for jingles and the alarm tone (needs MQTT)
+#   url: "http://192.168.1.5:8080" # can also be entered in the WebUI instead
+#   token: ""
+
 devices:
   - host: "voice-pe.local"       # IP or host name of the ESPHome device
     # port: 6053

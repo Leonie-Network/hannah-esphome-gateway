@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
+import wave
 
 import webrtcvad
 from aioesphomeapi import (APIClient, APIConnectionError, InvalidEncryptionKeyAPIError,
@@ -14,7 +16,8 @@ from aioesphomeapi import (MediaPlayerEntityState, MediaPlayerInfo, NumberInfo, 
                            SwitchInfo, SwitchState)
 
 from . import __version__
-from .audio import (SAMPLE_RATE, Endpoint, Endpointer, from_esphome_volume, levels, resample,
+from .assets import AssetClient, AssetError
+from .audio import (SAMPLE_RATE, Endpoint, Endpointer, from_esphome_volume, from_wav, levels, resample,
                     to_esphome_volume)
 from .config import DeviceConfig, SpeechConfig
 from .core import CoreLink
@@ -34,6 +37,10 @@ _QUIET_PEAK_DBFS = -30.0
 # Silence announced to open the microphone
 _LISTEN_SILENCE = bytes(SAMPLE_RATE // 5 * 2)
 _LISTEN_TIMEOUT_S = 15.0
+# The sound Core repeats until someone says stop
+_ALARM_SOUND = "alarm_ring"
+# A device may report the end a little before the audio's length has passed
+_SOUND_SLACK_S = 0.5
 
 
 def explain(error: Exception) -> str:
@@ -61,6 +68,9 @@ class VoiceDevice:
         self._media = media
         self._mqtt = mqtt
         self._opening_mic = False
+        self._sending_sound = False
+        self._sound_ends = 0.0
+        self._announcing = asyncio.Lock()
         self._media_key: int | None = None
         self._mute_key: int | None = None
         self._volume: int | None = None
@@ -352,24 +362,72 @@ class VoiceDevice:
         await asyncio.sleep(len(pcm) / 2 / SAMPLE_RATE * 0.1)
         self._playback_done()
 
-    async def play(self, pcm: bytes, sample_rate: int) -> None:
-        """An announcement Core started on its own."""
+    async def play_asset(self, payload: str, assets: AssetClient) -> None:
+        """A sound from the asset server. Core is told if it failed, an alarm then speaks instead."""
+        try:
+            asset_id = str(json.loads(payload)["asset_id"])
+        except (ValueError, TypeError, KeyError):
+            log.warning("%s: invalid play_asset message %r", self.device_id, payload)
+            return
+        # An ESPHome device queues what it is sent. Core repeats the alarm when it hears nothing back,
+        # so a queue would keep ringing long after "stop" and never report its end.
+        loop = asyncio.get_running_loop()
+        if self._sending_sound or loop.time() < self._sound_ends:
+            log.info("%s: still playing, skipping %r", self.device_id, asset_id)
+            return
+        # Also while Core is still working on what was said: it may well be "stop"
+        in_a_turn = self._endpointer is not None or (self._turn is not None and not self._turn.done())
+        if asset_id == _ALARM_SOUND and in_a_turn:
+            log.info("%s: someone is talking, the alarm waits", self.device_id)
+            return
+        # Not behind an announcement either: Core sends the alarm again once that has ended
+        if asset_id == _ALARM_SOUND and self._announcing.locked():
+            log.info("%s: an announcement is playing, the alarm waits", self.device_id)
+            return
+        ok = False
+        self._sending_sound = True
+        try:
+            pcm, sample_rate = from_wav(await assets.get(asset_id))
+        except (AssetError, wave.Error, EOFError, ValueError) as exc:
+            log.warning("%s: cannot play the sound %r: %s", self.device_id, asset_id, exc)
+        else:
+            log.info("%s: playing the sound %r", self.device_id, asset_id)
+            ok = await self.play(pcm, sample_rate)
+        finally:
+            self._sending_sound = False
+        if self._mqtt:
+            self._mqtt.play_asset_result(self.device_id, asset_id, ok)
+
+    async def play(self, pcm: bytes, sample_rate: int) -> bool:
+        """An announcement Core started on its own. False if the device did not play it."""
         try:
             if self.features & Feature.SPEAKER:
                 await self._stream(pcm, sample_rate)
             elif self.features & Feature.ANNOUNCE:
-                url = self._media.add(pcm, sample_rate, self._local_address)
-                self._expect_fetch(url)
-                await self.client.send_voice_assistant_announcement_await_response(
-                    url, _ANNOUNCE_TIMEOUT_S)
+                # One at a time: the device would queue them, and nothing would tell when which one ran
+                async with self._announcing:
+                    url = self._media.add(pcm, sample_rate, self._local_address)
+                    self._expect_fetch(url)
+                    length = len(pcm) / 2 / sample_rate
+                    self._sound_ends = asyncio.get_running_loop().time() + max(length - _SOUND_SLACK_S, 0)
+                    await self.client.send_voice_assistant_announcement_await_response(
+                        url, _ANNOUNCE_TIMEOUT_S)
             else:
                 log.warning("%s: this device cannot play announcements", self.device_id)
+                return False
         except (APIConnectionError, asyncio.TimeoutError) as exc:
             log.warning("%s: announcement failed: %s", self.device_id, exc)
+            return False
+        return True
 
     async def handle_announcement_finished(self, finished) -> None:
         """Sent after announcements and after spoken answers fetched by URL."""
         log.debug("%s: announcement finished", self.device_id)
+        if asyncio.get_running_loop().time() < self._sound_ends:
+            # Someone cut a sound short to talk. Reported as done, Core would send the next alarm
+            # right away, into the microphone that is just opening.
+            self._sound_ends = 0.0
+            return
         if not self._opening_mic:
             self._playback_done()
 

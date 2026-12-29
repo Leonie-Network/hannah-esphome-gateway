@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import io
 import logging
 import math
@@ -20,7 +21,10 @@ from esphome_gateway.core import CoreLink
 from esphome_gateway.device import VoiceDevice, device_id_from_mac
 from esphome_gateway.media import MediaServer, local_address_towards
 from esphome_gateway.mqtt import MqttLink
-from esphome_gateway.store import DeviceStore
+from esphome_gateway.store import AssetSettings, DeviceStore
+from esphome_gateway.assets import AssetClient, AssetError
+from aiohttp import web
+from esphome_gateway.audio import to_wav
 from esphome_gateway.web import WebUi
 
 FRAME = 960  # 30 ms
@@ -298,7 +302,8 @@ def test_webui_needs_the_password_adds_devices_and_hides_keys(tmp_path):
         manager.get.return_value, manager.all.return_value = None, []
         mdns = MagicMock()
         mdns.discovered = AsyncMock(return_value=[])
-        async with TestClient(TestServer(WebUi("secret", 0, store, manager, mdns).app())) as client:
+        async with TestClient(TestServer(WebUi("secret", 0, store, manager, mdns, AssetSettings(str(tmp_path / "settings.json"), config.AssetsConfig()),
+                                             MagicMock()).app())) as client:
             login = encode_basic_auth("x", "secret")
             auth = {"Authorization": login}
             origin = {**auth, "Origin": f"http://{client.host}:{client.port}"}
@@ -340,3 +345,167 @@ def test_brightness_and_notifications_reach_the_device():
     client.number_command.assert_called_once_with(3, 50)
     client.switch_command.assert_called_once_with(4, True)
     device._mqtt.led_brightness_state.assert_called_once_with("aabb", 50)
+
+
+WAV = to_wav(b"\x01\x00" * 160, 16000)
+
+
+def asset_server(requests, data=WAV):
+    async def manifest(request):
+        requests.append(("manifest", request.headers.get("Authorization")))
+        return web.json_response({"assets": {"timer_jingle": {"sha256": hashlib.sha256(WAV).hexdigest()}}})
+
+    async def asset(request):
+        requests.append(("asset", request.match_info["name"]))
+        return web.Response(body=data)
+
+    app = web.Application()
+    app.router.add_get("/manifest", manifest)
+    app.router.add_get("/assets/{name}", asset)
+    return TestServer(app)
+
+
+def asset_settings(tmp_path, **configured):
+    return AssetSettings(str(tmp_path / "settings.json"), config.AssetsConfig(**configured))
+
+
+def test_a_sound_is_fetched_once_and_survives_a_server_outage(tmp_path):
+    async def scenario():
+        requests = []
+        async with asset_server(requests) as server:
+            assets = AssetClient(asset_settings(tmp_path, url=str(server.make_url("")), token="t"))
+            assert await assets.get("timer_jingle") == WAV
+            assert await assets.get("timer_jingle") == WAV
+            with pytest.raises(AssetError):
+                await assets.get("../secret")
+            with pytest.raises(AssetError):
+                await assets.get("unknown")
+        assert requests[:2] == [("manifest", "Bearer t"), ("asset", "timer_jingle")]
+        assert [kind for kind, _ in requests].count("asset") == 1
+        assets._checked = -1e9  # the manifest is due again, the server is gone
+        assert await assets.get("timer_jingle") == WAV
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("data,ok", [(WAV, True), (b"damaged", False)])
+def test_core_learns_whether_a_sound_was_played(tmp_path, data, ok):
+    async def scenario():
+        device, _, _ = make_device(Feature.VOICE_ASSISTANT | Feature.ANNOUNCE)
+        device._mqtt = MagicMock()
+        device.play = AsyncMock(return_value=True)
+        async with asset_server([], data) as server:
+            await device.play_asset('{"asset_id": "timer_jingle"}',
+                                    AssetClient(asset_settings(tmp_path, url=str(server.make_url("")))))
+        device._mqtt.play_asset_result.assert_called_once_with("aabb", "timer_jingle", ok)
+        assert device.play.await_count == int(ok)
+
+    asyncio.run(scenario())
+
+
+def test_configured_asset_values_win_over_the_webui(tmp_path):
+    asset_settings(tmp_path).save("http://ui", "from-ui")
+    assert (asset_settings(tmp_path).url, asset_settings(tmp_path).token) == ("http://ui", "from-ui")
+    settings = asset_settings(tmp_path, token="from-env")
+    settings.save("http://other", "")
+    assert (settings.url, settings.token) == ("http://other", "from-env")
+    assert asset_settings(tmp_path).token == "from-ui"
+    asset_settings(tmp_path).save("", "")
+    assert (asset_settings(tmp_path).url, asset_settings(tmp_path).token) == ("", "")
+
+
+def test_webui_saves_the_asset_server_and_hides_the_token(tmp_path):
+    async def scenario():
+        settings = asset_settings(tmp_path)
+        assets = MagicMock()
+        assets.check = AsyncMock(return_value=1)
+        manager, mdns = MagicMock(), MagicMock()
+        manager.all.return_value = []
+        mdns.discovered = AsyncMock(return_value=[])
+        store = DeviceStore(str(tmp_path / "devices.json"), [])
+        async with TestClient(TestServer(WebUi("secret", 0, store, manager, mdns, settings, assets).app())) as client:
+            auth = {"Authorization": encode_basic_auth("x", "secret")}
+            origin = {**auth, "Origin": f"http://{client.host}:{client.port}"}
+            bad = await client.post("/assets", data={"url": "assets", "token": ""}, headers=origin)
+            assert "http://" in await bad.text() and not settings.url
+            form = {"url": "http://assets:8080/", "token": "very-secret"}
+            page = await (await client.post("/assets", data=form, headers=origin)).text()
+            assert "http://assets:8080" in page and "very-secret" not in page
+            assert (settings.url, settings.token) == ("http://assets:8080", "very-secret")
+            assets.check.assert_awaited_once()
+
+    asyncio.run(scenario())
+
+
+def test_assets_config_from_the_environment():
+    cfg = config.parse({"devices": [{"host": "d"}], "assets": {"url": "file"}},
+                       env={"HANNAH_GATEWAY_ASSETS__TOKEN": "t"})
+    assert (cfg.assets.url, cfg.assets.token) == ("file", "t")
+
+
+def test_sounds_are_not_queued_and_the_alarm_waits_while_listening():
+    async def scenario():
+        device, _, client = make_device(Feature.VOICE_ASSISTANT | Feature.ANNOUNCE)
+        sent = client.send_voice_assistant_announcement_await_response = AsyncMock()
+        assets = MagicMock()
+        assets.get = AsyncMock(return_value=to_wav(b"\x01\x00" * 16000 * 5, 16000))
+        ring = '{"asset_id": "alarm_ring"}'
+        await device.play_asset(ring, assets)
+        await device.play_asset(ring, assets)  # five seconds of sound are still running
+        assert sent.await_count == 1
+        device._sound_ends = 0
+        device._endpointer = object()
+        await device.play_asset(ring, assets)
+        assert sent.await_count == 1
+        await device.play_asset('{"asset_id": "timer_jingle"}', assets)
+        assert sent.await_count == 2
+
+    asyncio.run(scenario())
+
+
+def test_a_sound_cut_short_is_not_reported_as_played():
+    async def scenario():
+        device, _, _ = make_device()
+        device._mqtt = MagicMock()
+        device._sound_ends = asyncio.get_running_loop().time() + 4
+        await device.handle_announcement_finished(None)
+        device._mqtt.playback_done.assert_not_called()
+        await device.handle_announcement_finished(None)  # whatever ends next counts again
+        device._mqtt.playback_done.assert_called_once_with("aabb")
+
+    asyncio.run(scenario())
+
+
+def test_the_alarm_waits_while_core_works_on_the_answer():
+    async def scenario():
+        device, _, _ = make_device(Feature.VOICE_ASSISTANT | Feature.ANNOUNCE)
+        device.play = AsyncMock(return_value=True)
+        device._turn = asyncio.create_task(asyncio.sleep(1))
+        await device.play_asset('{"asset_id": "alarm_ring"}', MagicMock())
+        device.play.assert_not_awaited()
+        device._turn.cancel()
+
+    asyncio.run(scenario())
+
+
+def test_the_alarm_is_not_queued_behind_an_announcement():
+    async def scenario():
+        device, _, client = make_device(Feature.VOICE_ASSISTANT | Feature.ANNOUNCE)
+        device._mqtt = MagicMock()
+        ended = asyncio.Event()
+
+        async def announce(url, timeout):
+            await ended.wait()
+
+        client.send_voice_assistant_announcement_await_response = announce
+        speaking = asyncio.create_task(device.play(b"\x01\x00" * 16000 * 4, 16000))
+        await asyncio.sleep(0)
+        assets = MagicMock()
+        await device.play_asset('{"asset_id": "alarm_ring"}', assets)
+        assets.get.assert_not_called()
+        await device.handle_announcement_finished(None)  # the button cut the announcement short
+        device._mqtt.playback_done.assert_not_called()
+        ended.set()
+        await speaking
+
+    asyncio.run(scenario())

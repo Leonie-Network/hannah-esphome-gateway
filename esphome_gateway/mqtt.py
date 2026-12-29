@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import Awaitable, Callable, Optional
 
@@ -13,7 +14,8 @@ log = logging.getLogger(__name__)
 
 _PREFIX = "hannah/satellite/"
 
-_COMMANDS = ("listen", "volume/set", "mute/set", "led_brightness/set", "notifications_pending")
+_COMMANDS = ("listen", "volume/set", "mute/set", "led_brightness/set", "notifications_pending",
+             "play_asset")
 
 # (device_id, command, payload)
 CommandHandler = Callable[[str, str, str], Awaitable[None]]
@@ -66,6 +68,9 @@ class MqttLink:
     def playback_done(self, device_id: str) -> None:
         self._publish(device_id, "playback_done", "")
 
+    def play_asset_result(self, device_id: str, asset_id: str, ok: bool) -> None:
+        self._publish(device_id, "play_asset/result", json.dumps({"asset_id": asset_id, "ok": ok}))
+
     def volume_state(self, device_id: str, percent: int) -> None:
         self._publish(device_id, "volume/state", str(percent), retain=True)
 
@@ -100,9 +105,9 @@ class MqttLink:
         parts = message.topic.split("/", 3)
         if len(parts) != 4 or parts[2] not in self._devices or parts[3] not in _COMMANDS:
             return
-        # Core never retains `listen`; a retained one is stale and would open the microphone.
-        # `mute/set` is retained on purpose.
-        if parts[3] == "listen" and message.retain:
+        # Core never retains `listen` or `play_asset`; a retained one is stale and would open
+        # the microphone or ring. `mute/set` is retained on purpose.
+        if parts[3] in ("listen", "play_asset") and message.retain:
             return
         payload = message.payload.decode(errors="replace").strip()
         self._loop.call_soon_threadsafe(self._spawn, parts[2], parts[3], payload)

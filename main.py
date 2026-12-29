@@ -10,13 +10,14 @@ from aioesphomeapi import APIClient, APIConnectionError
 from hannah_grpc import identity
 
 from esphome_gateway import __version__, config as config_file
+from esphome_gateway.assets import AssetClient
 from esphome_gateway.core import CoreLink
 from esphome_gateway.device import VoiceDevice
 from esphome_gateway.manager import DeviceManager
 from esphome_gateway.mdns import Mdns
 from esphome_gateway.media import MediaServer
 from esphome_gateway.mqtt import MqttLink
-from esphome_gateway.store import DeviceStore
+from esphome_gateway.store import AssetSettings, DeviceStore
 from esphome_gateway.web import WebUi
 
 log = logging.getLogger("esphome_gateway")
@@ -39,7 +40,7 @@ async def probe(store: DeviceStore, mdns: Mdns) -> None:
             await client.disconnect()
 
 
-async def run(cfg: config_file.Config, store: DeviceStore, mdns: Mdns) -> None:
+async def run(cfg: config_file.Config, store: DeviceStore, settings: AssetSettings, mdns: Mdns) -> None:
     identity.set_identity("esphome-gateway", version=__version__)
     core = CoreLink(cfg.hannah_address, cfg.gateway_id)
     media = MediaServer(cfg.advertise_host, cfg.listen_port)
@@ -47,7 +48,8 @@ async def run(cfg: config_file.Config, store: DeviceStore, mdns: Mdns) -> None:
     mqtt = MqttLink(cfg.mqtt, cfg.gateway_id)
     devices = DeviceManager(
         lambda device: VoiceDevice(device, cfg.speech, core, media, zeroconf=mdns.zeroconf, mqtt=mqtt))
-    web = WebUi(cfg.web.password, cfg.web.port, store, devices, mdns)
+    assets = AssetClient(settings)
+    web = WebUi(cfg.web.password, cfg.web.port, store, devices, mdns, settings, assets)
 
     async def play(device_id: str, pcm: bytes, sample_rate: int) -> None:
         for device in devices.by_id(device_id):
@@ -65,6 +67,8 @@ async def run(cfg: config_file.Config, store: DeviceStore, mdns: Mdns) -> None:
                 device.set_led_brightness(payload)
             elif name == "notifications_pending":
                 device.set_notifications(payload)
+            elif name == "play_asset":
+                await device.play_asset(payload, assets)
 
     try:
         mqtt.start(command)
@@ -80,11 +84,12 @@ async def run(cfg: config_file.Config, store: DeviceStore, mdns: Mdns) -> None:
         await media.stop()
 
 
-async def start(cfg: config_file.Config, store: DeviceStore, only_probe: bool) -> None:
+async def start(cfg: config_file.Config, store: DeviceStore, settings: AssetSettings,
+                only_probe: bool) -> None:
     mdns = Mdns()
     await mdns.start()
     try:
-        await (probe(store, mdns) if only_probe else run(cfg, store, mdns))
+        await (probe(store, mdns) if only_probe else run(cfg, store, settings, mdns))
     finally:
         await mdns.stop()
 
@@ -100,8 +105,9 @@ def main() -> None:
     cfg = config_file.load(args.config)
     devices_file = cfg.devices_file or os.path.join(os.path.dirname(os.path.abspath(args.config)), "devices.json")
     store = DeviceStore(devices_file, cfg.devices)
+    settings = AssetSettings(os.path.join(os.path.dirname(devices_file), "settings.json"), cfg.assets)
     try:
-        asyncio.run(start(cfg, store, args.probe))
+        asyncio.run(start(cfg, store, settings, args.probe))
     except KeyboardInterrupt:
         pass
 

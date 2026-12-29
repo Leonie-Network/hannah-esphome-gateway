@@ -6,7 +6,7 @@ import logging
 import os
 from dataclasses import asdict
 
-from .config import DeviceConfig
+from .config import AssetsConfig, DeviceConfig
 
 log = logging.getLogger(__name__)
 
@@ -42,9 +42,45 @@ class DeviceStore:
 
     def _write(self, stored: dict[str, DeviceConfig]) -> None:
         """Raises OSError if the file cannot be written; nothing changes then."""
-        temporary = f"{self._path}.tmp"
-        # The file holds encryption keys
-        with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
-            json.dump([asdict(device) for device in stored.values()], handle, indent=2)
-        os.replace(temporary, self._path)
+        _write_private(self._path, [asdict(device) for device in stored.values()])
+        self._stored = stored
+
+
+def _write_private(path: str, data) -> None:
+    """Replaces a JSON file only its owner can read, as it holds keys."""
+    temporary = f"{path}.tmp"
+    with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2)
+    os.replace(temporary, path)
+
+
+class AssetSettings:
+    """Where the asset server is. A value from the config or environment wins over the WebUI."""
+
+    def __init__(self, path: str, configured: AssetsConfig):
+        self._path = path
+        self.configured = configured
+        self._stored = AssetsConfig()
+        try:
+            with open(path, encoding="utf-8") as handle:
+                self._stored = AssetsConfig(**json.load(handle)["assets"])
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            log.error("Cannot read %s: %s", path, exc)
+
+    @property
+    def url(self) -> str:
+        return (self.configured.url or self._stored.url).rstrip("/")
+
+    @property
+    def token(self) -> str:
+        return self.configured.token or self._stored.token
+
+    def save(self, url: str, token: str) -> None:
+        """An empty token keeps the stored one; without any URL the token is dropped."""
+        stored = AssetsConfig(url, token or self._stored.token)
+        if not url and not self.configured.url:
+            stored = AssetsConfig()
+        _write_private(self._path, {"assets": asdict(stored)})
         self._stored = stored
