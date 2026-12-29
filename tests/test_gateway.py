@@ -12,7 +12,7 @@ from esphome_gateway import config
 from esphome_gateway.audio import Endpoint, Endpointer, resample
 from esphome_gateway.core import CoreLink
 from esphome_gateway.device import VoiceDevice, device_id_from_mac
-from esphome_gateway.media import MediaServer
+from esphome_gateway.media import MediaServer, local_address_towards
 
 FRAME = 960  # 30 ms
 SPEECH = b"\x01" * FRAME
@@ -50,11 +50,17 @@ def test_media_server_serves_wav():
         assert (wav.getframerate(), wav.getnframes()) == (16000, 160)
 
 
-def test_config_needs_devices_and_an_advertise_host():
+def test_config_needs_devices_but_no_advertise_host():
     with pytest.raises(ValueError):
         config.parse({"http": {"advertise_host": "h"}})
-    with pytest.raises(ValueError):
-        config.parse({"devices": [{"host": "d"}]})
+    assert config.parse({"devices": [{"host": "d"}]}).advertise_host == ""
+
+
+def test_media_url_uses_the_detected_address_unless_configured():
+    address = local_address_towards("127.0.0.1")
+    assert address == "127.0.0.1"
+    assert MediaServer("", 8098).add(b"", 16000, address).startswith("http://127.0.0.1:8098/")
+    assert MediaServer("gw", 8098).add(b"", 16000, address).startswith("http://gw:8098/")
 
 
 def test_device_id_matches_hannah_satellites():
@@ -117,3 +123,21 @@ def test_announcements_play_once_complete():
         return on_play
 
     asyncio.run(scenario()).assert_awaited_once_with("aabb", b"abcd", 16000)
+
+
+@pytest.mark.parametrize("audio", [b"", b"\x00\x00" * 160])
+def test_a_turn_ends_even_if_the_audio_stops(monkeypatch, audio):
+    monkeypatch.setattr("esphome_gateway.device._WATCHDOG_MARGIN_S", 0.0)
+
+    async def scenario():
+        device, core, client = make_device()
+        device._speech = config.SpeechConfig(no_speech_s=0.01, max_s=0.02)
+        await device.handle_start("c", 0, None, None)
+        if audio:
+            await device.handle_audio(audio)
+        await device._watchdog
+        return core, client
+
+    core, client = asyncio.run(scenario())
+    core.submit_audio.assert_not_called()
+    assert events(client)[-2:] == [Event.VOICE_ASSISTANT_ERROR, Event.VOICE_ASSISTANT_RUN_END]

@@ -13,12 +13,14 @@ from . import __version__
 from .audio import SAMPLE_RATE, Endpoint, Endpointer, resample
 from .config import DeviceConfig, SpeechConfig
 from .core import CoreLink
-from .media import MediaServer
+from .media import MediaServer, local_address_towards
 
 log = logging.getLogger(__name__)
 
 _ANNOUNCE_TIMEOUT_S = 120.0
 _SPEAKER_CHUNK = 1024
+# Slack on the audio-based limits before the clock ends a turn
+_WATCHDOG_MARGIN_S = 2.0
 
 
 def device_id_from_mac(mac: str) -> str:
@@ -42,6 +44,8 @@ class VoiceDevice:
         self._endpointer: Endpointer | None = None
         self._audio = bytearray()
         self._turn: asyncio.Task | None = None
+        self._watchdog: asyncio.Task | None = None
+        self._local_address = ""
         self._unsubscribe = None
         self._reconnect: ReconnectLogic | None = None
 
@@ -68,6 +72,7 @@ class VoiceDevice:
                         info.name, self._config.host, info.esphome_version)
             return
         self.device_id = device_id_from_mac(info.mac_address)
+        self._local_address = local_address_towards(self.client.connected_address)
         self._unsubscribe = self.client.subscribe_voice_assistant(
             handle_start=self.handle_start,
             handle_stop=self.handle_stop,
@@ -95,6 +100,7 @@ class VoiceDevice:
         self.client.send_voice_assistant_event(Event.VOICE_ASSISTANT_RUN_START, None)
         self.client.send_voice_assistant_event(Event.VOICE_ASSISTANT_STT_START, None)
         log.info("%s: listening (%s)", self.device_id, wake_word_phrase or "button")
+        self._watchdog = asyncio.create_task(self._watch(self._endpointer))
         return 0  # no UDP port: audio comes over the API connection
 
     async def handle_audio(self, data: bytes, data2: bytes | None = None) -> None:
@@ -111,6 +117,18 @@ class VoiceDevice:
         elif self._endpointer is not None:
             self._finish(Endpoint.FINISHED)
 
+    async def _watch(self, endpointer: Endpointer) -> None:
+        """The endpointer only counts received audio; if that stops, the clock has to end the turn."""
+        await asyncio.sleep(self._speech.no_speech_s + _WATCHDOG_MARGIN_S)
+        if self._endpointer is not endpointer:
+            return
+        if self._audio:
+            await asyncio.sleep(max(self._speech.max_s - self._speech.no_speech_s, 0))
+            if self._endpointer is not endpointer:
+                return
+        log.warning("%s: the audio stopped coming after %d bytes", self.device_id, len(self._audio))
+        self._finish(Endpoint.FINISHED if endpointer.heard_speech else Endpoint.NO_SPEECH)
+
     def _finish(self, state: Endpoint) -> None:
         self._endpointer = None
         if state is Endpoint.NO_SPEECH:
@@ -121,6 +139,9 @@ class VoiceDevice:
 
     def _cancel_turn(self) -> None:
         self._endpointer = None
+        if self._watchdog:
+            self._watchdog.cancel()
+            self._watchdog = None
         if self._turn and not self._turn.done():
             self._turn.cancel()
         self._turn = None
@@ -146,7 +167,7 @@ class VoiceDevice:
             if self.features & Feature.SPEAKER:
                 await self._stream(reply.audio_pcm, reply.sample_rate)
             else:
-                url = self._media.add(reply.audio_pcm, reply.sample_rate)
+                url = self._media.add(reply.audio_pcm, reply.sample_rate, self._local_address)
                 send(Event.VOICE_ASSISTANT_TTS_END, {"url": url})
         send(Event.VOICE_ASSISTANT_RUN_END, None)
 
@@ -169,7 +190,7 @@ class VoiceDevice:
                 await self._stream(pcm, sample_rate)
             elif self.features & Feature.ANNOUNCE:
                 await self.client.send_voice_assistant_announcement_await_response(
-                    self._media.add(pcm, sample_rate), _ANNOUNCE_TIMEOUT_S)
+                    self._media.add(pcm, sample_rate, self._local_address), _ANNOUNCE_TIMEOUT_S)
             else:
                 log.warning("%s: this device cannot play announcements", self.device_id)
         except (APIConnectionError, asyncio.TimeoutError) as exc:

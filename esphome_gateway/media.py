@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import secrets
+import socket
 from collections import OrderedDict
 
 from aiohttp import web
@@ -12,19 +13,31 @@ from .audio import to_wav
 _KEEP = 32
 
 
+def local_address_towards(peer: str) -> str:
+    """Our own IP on the route to a device. Connecting a UDP socket sends nothing."""
+    family = socket.AF_INET6 if ":" in peer else socket.AF_INET
+    with socket.socket(family, socket.SOCK_DGRAM) as sock:
+        sock.connect((peer, 9))
+        return sock.getsockname()[0]
+
+
 class MediaServer:
     def __init__(self, advertise_host: str, port: int):
-        self._base = f"http://{advertise_host}:{port}"
+        self._advertise_host = advertise_host
         self._port = port
         self._files: OrderedDict[str, bytes] = OrderedDict()
         self._runner: web.AppRunner | None = None
 
-    def add(self, pcm: bytes, sample_rate: int) -> str:
+    def add(self, pcm: bytes, sample_rate: int, local_address: str = "") -> str:
+        """Returns the URL of the audio. A configured advertise_host wins over local_address."""
         name = f"{secrets.token_urlsafe(16)}.wav"
         self._files[name] = to_wav(pcm, sample_rate)
         while len(self._files) > _KEEP:
             self._files.popitem(last=False)
-        return f"{self._base}/audio/{name}"
+        host = self._advertise_host or local_address
+        if ":" in host:
+            host = f"[{host}]"
+        return f"http://{host}:{self._port}/audio/{name}"
 
     def get(self, name: str) -> bytes | None:
         return self._files.get(name)
