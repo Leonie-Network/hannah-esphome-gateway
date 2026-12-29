@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
+import wave
 
 import webrtcvad
 from aioesphomeapi import (APIClient, APIConnectionError, InvalidEncryptionKeyAPIError,
@@ -14,7 +16,8 @@ from aioesphomeapi import (MediaPlayerEntityState, MediaPlayerInfo, NumberInfo, 
                            SwitchInfo, SwitchState)
 
 from . import __version__
-from .audio import (SAMPLE_RATE, Endpoint, Endpointer, from_esphome_volume, levels, resample,
+from .assets import AssetClient, AssetError
+from .audio import (SAMPLE_RATE, Endpoint, Endpointer, from_esphome_volume, from_wav, levels, resample,
                     to_esphome_volume)
 from .config import DeviceConfig, SpeechConfig
 from .core import CoreLink
@@ -352,8 +355,26 @@ class VoiceDevice:
         await asyncio.sleep(len(pcm) / 2 / SAMPLE_RATE * 0.1)
         self._playback_done()
 
-    async def play(self, pcm: bytes, sample_rate: int) -> None:
-        """An announcement Core started on its own."""
+    async def play_asset(self, payload: str, assets: AssetClient) -> None:
+        """A sound from the asset server. Core is told if it failed, an alarm then speaks instead."""
+        try:
+            asset_id = str(json.loads(payload)["asset_id"])
+        except (ValueError, TypeError, KeyError):
+            log.warning("%s: invalid play_asset message %r", self.device_id, payload)
+            return
+        ok = False
+        try:
+            pcm, sample_rate = from_wav(await assets.get(asset_id))
+        except (AssetError, wave.Error, EOFError, ValueError) as exc:
+            log.warning("%s: cannot play the sound %r: %s", self.device_id, asset_id, exc)
+        else:
+            log.info("%s: playing the sound %r", self.device_id, asset_id)
+            ok = await self.play(pcm, sample_rate)
+        if self._mqtt:
+            self._mqtt.play_asset_result(self.device_id, asset_id, ok)
+
+    async def play(self, pcm: bytes, sample_rate: int) -> bool:
+        """An announcement Core started on its own. False if the device did not play it."""
         try:
             if self.features & Feature.SPEAKER:
                 await self._stream(pcm, sample_rate)
@@ -364,8 +385,11 @@ class VoiceDevice:
                     url, _ANNOUNCE_TIMEOUT_S)
             else:
                 log.warning("%s: this device cannot play announcements", self.device_id)
+                return False
         except (APIConnectionError, asyncio.TimeoutError) as exc:
             log.warning("%s: announcement failed: %s", self.device_id, exc)
+            return False
+        return True
 
     async def handle_announcement_finished(self, finished) -> None:
         """Sent after announcements and after spoken answers fetched by URL."""

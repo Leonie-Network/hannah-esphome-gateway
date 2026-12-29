@@ -31,6 +31,12 @@ class MqttConfig:
 
 
 @dataclass
+class AssetsConfig:
+    url: str = ""  # empty: enter it in the WebUI, or go without sounds
+    token: str = ""
+
+
+@dataclass
 class WebConfig:
     password: str = ""  # empty: the WebUI is off
     port: int = 8099
@@ -46,6 +52,7 @@ class Config:
     speech: SpeechConfig = field(default_factory=SpeechConfig)
     mqtt: MqttConfig = field(default_factory=MqttConfig)
     web: WebConfig = field(default_factory=WebConfig)
+    assets: AssetsConfig = field(default_factory=AssetsConfig)
     devices_file: str = ""  # empty: devices.json next to the config file
 
 
@@ -58,8 +65,9 @@ def parse_block(cls, name: str, raw: dict, env):
         if value:
             values[key] = value
     config = cls(**values)
-    config.port = int(config.port)
-    config.password = str(config.password or "")
+    for key, spec in cls.__dataclass_fields__.items():
+        value = getattr(config, key)
+        setattr(config, key, int(value) if spec.type == "int" else str(value or ""))
     return config
 
 
@@ -78,6 +86,7 @@ def parse(raw: dict, env=os.environ) -> Config:
         speech=SpeechConfig(**(raw.get("speech") or {})),
         mqtt=parse_block(MqttConfig, "mqtt", raw.get("mqtt") or {}, env),
         web=web,
+        assets=parse_block(AssetsConfig, "assets", raw.get("assets") or {}, env),
         devices_file=(raw.get("web") or {}).get("devices_file") or "",
     )
 

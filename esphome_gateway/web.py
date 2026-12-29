@@ -12,9 +12,10 @@ from urllib.parse import urlsplit
 from aiohttp import web
 
 from . import __version__
+from .assets import AssetClient, AssetError
 from .config import DeviceConfig
 from .manager import DeviceManager
-from .store import DeviceStore
+from .store import AssetSettings, DeviceStore
 
 log = logging.getLogger(__name__)
 
@@ -43,7 +44,8 @@ h2:first-child{margin-top:0}
 form{display:flex;flex-wrap:wrap;gap:6px;margin:0}
 input{background:#1f2937;border:1px solid #374151;border-radius:8px;color:inherit;padding:6px 8px;font:12px ui-sans-serif,system-ui,sans-serif}
 input:focus{outline:0;border-color:#10b981}
-input[name=key]{width:19em}
+input[name=key],input[name=url],input[name=token]{width:19em}
+input:disabled{color:#6b7280}
 button,.button{background:#059669;border:0;border-radius:8px;color:#fff;padding:6px 12px;font:500 12px ui-sans-serif,system-ui,sans-serif;cursor:pointer;text-decoration:none}
 button:hover{background:#10b981}
 .secondary,.button{background:#1f2937;border:1px solid #374151;color:#d1d5db}
@@ -68,12 +70,15 @@ def _key_input(placeholder: str) -> str:
 
 
 class WebUi:
-    def __init__(self, password: str, port: int, store: DeviceStore, manager: DeviceManager, mdns):
+    def __init__(self, password: str, port: int, store: DeviceStore, manager: DeviceManager, mdns,
+                 settings: AssetSettings, assets: AssetClient):
         self._password = password
         self._port = port
         self._store = store
         self._manager = manager
         self._mdns = mdns
+        self._settings = settings
+        self._assets = assets
         self._runner: web.AppRunner | None = None
 
     def app(self) -> web.Application:
@@ -82,6 +87,7 @@ class WebUi:
         app.router.add_get("/favicon.png", self._favicon)
         app.router.add_post("/device", self._save)
         app.router.add_post("/remove", self._remove)
+        app.router.add_post("/assets", self._save_assets)
         return app
 
     async def start(self) -> None:
@@ -156,6 +162,42 @@ class WebUi:
         await self._manager.remove(host)
         raise web.HTTPSeeOther("/")
 
+    async def _save_assets(self, request: web.Request) -> web.Response:
+        form = await request.post()
+        configured = self._settings.configured
+        url = "" if configured.url else str(form.get("url", "")).strip().rstrip("/")
+        token = "" if configured.token else str(form.get("token", "")).strip()
+        if url:
+            parts = urlsplit(url)
+            if parts.scheme not in ("http", "https") or not parts.netloc:
+                return await self._page("Die Adresse des Asset-Servers muss mit http:// oder https:// beginnen.")
+        try:
+            self._settings.save(url, token)
+        except OSError as exc:
+            log.error("Cannot save the settings: %s", exc)
+            return await self._page(f"Speichern fehlgeschlagen: {exc.strerror}. Ist das Volume beschreibbar?")
+        if self._settings.url:
+            try:
+                await self._assets.check()
+            except AssetError as exc:
+                return await self._page(f"Gespeichert, aber der Asset-Server antwortet nicht wie erwartet: {exc}")
+        raise web.HTTPSeeOther("/")
+
+    def _asset_card(self) -> str:
+        configured = self._settings.configured
+        url = (f'<input name="url" value="{escape(self._settings.url)}" placeholder="http://192.168.1.5:8080"'
+               f'{" disabled" if configured.url else ""}>')
+        hint = "Token gesetzt" if self._settings.token else "Token"
+        token = (f'<input type="password" name="token" placeholder="{hint}" autocomplete="new-password"'
+                 f'{" disabled" if configured.token else ""}>')
+        both = configured.url and configured.token
+        button = "" if both else "<button>Speichern</button>"
+        note = ("Grau hinterlegte Werte kommen aus der config.yaml oder der Umgebung."
+                if configured.url or configured.token else
+                "Für Timer-Jingle, Weckton und Hinweistöne. Braucht zusätzlich MQTT.")
+        return (f'<div class="card"><div class="row"><form method="post" action="/assets">{url}{token}{button}'
+                f'</form></div><div class="row small muted">{note}</div></div>')
+
     async def _index(self, request: web.Request) -> web.Response:
         return await self._page()
 
@@ -210,6 +252,8 @@ class WebUi:
 <div class="card"><div class="row"><form method="post" action="/device">
 <input name="host" placeholder="IP oder Hostname" required><input name="port" placeholder="6053" size="6">
 {_key_input("API-Key")}<button>Hinzufügen</button></form></div></div>
+<h2>Asset-Server</h2>
+{self._asset_card()}
 </main></body></html>"""
         return web.Response(text=body, content_type="text/html",
                             headers={"Cache-Control": "no-store"})

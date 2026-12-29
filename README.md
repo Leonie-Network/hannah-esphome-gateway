@@ -65,6 +65,15 @@ shown again. Devices from `config.yaml` can get a new key in the WebUI, but are 
 `devices:` may be left out entirely. Password and port can also be set with `HANNAH_GATEWAY_WEB__PASSWORD`
 and `HANNAH_GATEWAY_WEB__PORT`.
 
+## Sounds
+
+The timer jingle, the alarm tone and the other short sounds come from Hannah's asset server, like on a
+Hannah satellite. They need MQTT, the device a `media_player`. Enter address and token of the asset
+server in the WebUI, or in an `assets` block (`HANNAH_GATEWAY_ASSETS__URL`,
+`HANNAH_GATEWAY_ASSETS__TOKEN`); what is set there cannot be changed in the WebUI. A token entered in
+the WebUI is stored in `settings.json` next to `devices.json` and is never shown again. If a sound cannot
+be played, Hannah is told, and an alarm speaks instead.
+
 ## LEDs and the example config
 
 [esphome/example.yaml](esphome/example.yaml) is a neutral starting point for a device of your own, with
@@ -86,7 +95,8 @@ just as well.
 | Follow-up questions without a new wake word | implemented, needs MQTT and a `media_player` |
 | Device discovery (mDNS) and WebUI | implemented |
 | LED states | see the example config |
-| Timers, "Hey Hannah" wake word | not yet |
+| Timer jingle, alarm tone, chimes | implemented, needs MQTT and the asset server |
+| "Hey Hannah" wake word | not yet |
 
 Without MQTT the gateway cannot report the end of a playback: Hannah then waits for a safety timeout
 after an announcement, and may skip a second one that follows right away.
