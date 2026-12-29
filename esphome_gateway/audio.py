@@ -35,6 +35,10 @@ class Endpointer:
         self._silent_ms = 0
         self._heard_speech = False
 
+    @property
+    def heard_speech(self) -> bool:
+        return self._heard_speech
+
     def feed(self, pcm: bytes) -> Endpoint:
         self._pending += pcm
         while len(self._pending) >= _FRAME_BYTES:

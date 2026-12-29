@@ -3,8 +3,9 @@
 Use ESPHome voice devices (for example the Home Assistant Voice PE) as satellites of
 [Hannah](https://github.com/NurPech/hannah).
 
-> **Experimental. Not yet tried with any real voice device.** The maintainer has none.
-> If you have one, please try it and open an issue with the log (`--debug`), whether it works or not.
+> **Experimental.** Tried with a single device so far (a Hannah PCB Rev.4 running ESPHome).
+> If you have an ESPHome voice device, please try it and open an issue with the log (`--debug`),
+> whether it works or not.
 
 ```
 ESPHome device  <── native API ──  gateway  ── gRPC ──>  Hannah Core
@@ -36,9 +37,10 @@ With Docker, using the published image (`latest` follows `main`):
 docker run -d --restart unless-stopped -p 8098:8098 -v /path/to/config:/config:ro ghcr.io/leonie-network/hannah-esphome-gateway
 ```
 
-Put your `config.yaml` into `/path/to/config`. Set `http.advertise_host` to the address under which
-the devices reach the container. Use IP addresses for the devices: `.local` names do not resolve
-inside the container.
+Put your `config.yaml` into `/path/to/config`. In a bridge network like this, set
+`http.advertise_host` to the address under which the devices reach the host. If the container has its
+own address in the devices' network, leave it out: the gateway detects it. Use IP addresses for the
+devices: `.local` names are slow or do not resolve inside a container.
 
 After the first start, assign each device a room in Hannah, as for any other satellite.
 
