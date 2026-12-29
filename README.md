@@ -101,7 +101,8 @@ be played, Hannah is told, and an alarm speaks instead.
 the ring colours of a Hannah satellite. It needs ESPHome 2026.9 or newer. The states while talking (listening, thinking, speaking, error,
 muted) are pure ESPHome. From Hannah the gateway passes on unread messages (a switch with
 "notification" in its name) and the ring brightness (a number with "brightness" in its name). The
-example also has a talk button, which like the wake word stops a playing sound first (so "stop" can be
+example also has a talk button, which the gateway reports to Hannah: a ringing alarm or timer ends with
+one press. Like the wake word it stops a playing sound first (so "stop" can be
 said to a ringing alarm), and two volume keys, which change the volume in steps of 10 % like on a Hannah satellite
 and show it as a white bar on the ring. All of this is optional, a device without LEDs or keys works
 just as well.
