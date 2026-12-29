@@ -6,7 +6,8 @@ hannah:
 
 http:
   listen_port: 8098              # devices fetch spoken answers from here
-  advertise_host: "192.168.1.10" # IP of this host as the devices reach it
+  # advertise_host: "192.168.1.10" # detected automatically; set it if the devices reach the
+  #                                # gateway under another address (Docker bridge network)
 
 devices:
   - host: "voice-pe.local"       # IP or host name of the ESPHome device
