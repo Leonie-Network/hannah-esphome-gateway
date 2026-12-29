@@ -514,9 +514,9 @@ def test_the_alarm_is_not_queued_behind_an_announcement():
 def test_the_wake_word_model_is_served():
     async def scenario():
         async with TestClient(TestServer(MediaServer("", 0).app())) as client:
-            manifest = await (await client.get("/wakeword/hey_hannah.json")).json(content_type=None)
+            manifest = await (await client.get("/wakeword.json")).json(content_type=None)
             assert manifest["wake_word"] == "Hey Hannah"
-            model = await client.get(f"/wakeword/{manifest['model']}")
+            model = await client.get(f"/{manifest['model']}")
             assert (await model.read())[4:8] == b"TFL3"
 
     asyncio.run(scenario())
@@ -528,7 +528,7 @@ def test_a_wake_word_model_on_the_asset_server_wins(stored, expected):
         assets = MagicMock()
         assets.get = AsyncMock(return_value=stored, side_effect=None if stored else AssetError("none"))
         async with TestClient(TestServer(MediaServer("", 0, assets).app())) as client:
-            served = await (await client.get("/wakeword/hey_hannah.tflite")).read()
+            served = await (await client.get("/wakeword.tflite")).read()
         assets.get.assert_awaited_once_with("wakeword")
         assert (served == stored) is expected and served[4:8] == b"TFL3"
 

@@ -3,7 +3,7 @@
   "wake_word": "Hey Hannah",
   "author": "Hannah",
   "website": "https://github.com/NurPech/hannah",
-  "model": "hey_hannah.tflite",
+  "model": "wakeword.tflite",
   "trained_languages": ["de"],
   "version": 2,
   "micro": {

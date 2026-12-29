@@ -67,12 +67,12 @@ class MediaServer:
     def app(self) -> web.Application:
         app = web.Application()
         app.router.add_get("/audio/{name}", self._handle)
-        app.router.add_get("/wakeword/hey_hannah.json", self._manifest)
-        app.router.add_get("/wakeword/hey_hannah.tflite", self._model)
+        app.router.add_get("/wakeword.json", self._manifest)
+        app.router.add_get("/wakeword.tflite", self._model)
         return app
 
     async def _manifest(self, request: web.Request) -> web.FileResponse:
-        return web.FileResponse(_WAKEWORD / "hey_hannah.json")
+        return web.FileResponse(_WAKEWORD / "wakeword.json")
 
     async def _model(self, request: web.Request) -> web.Response:
         if self._assets:
@@ -85,7 +85,7 @@ class MediaServer:
                     log.info("Serving the wake word model from the asset server")
                     return web.Response(body=data, content_type="application/octet-stream")
                 log.warning("The asset %r is not a TFLite model, serving the built-in one", _WAKEWORD_ASSET)
-        return web.Response(body=(_WAKEWORD / "hey_hannah.tflite").read_bytes(),
+        return web.Response(body=(_WAKEWORD / "wakeword.tflite").read_bytes(),
                             content_type="application/octet-stream")
 
     async def start(self) -> None:

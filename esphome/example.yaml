@@ -124,7 +124,7 @@ micro_wake_word:
   microphone: mic
   models:
     # "Hey Hannah", downloaded from the gateway while building. Or one of ESPHome's own: okay_nabu
-    - model: http://${gateway}:8098/wakeword/hey_hannah.json
+    - model: http://${gateway}:8098/wakeword.json
   on_wake_word_detected:
     - script.execute:
         id: talk

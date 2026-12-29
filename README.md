@@ -72,7 +72,7 @@ The gateway brings the wake word of the Hannah satellites as a model for ESPHome
 ```yaml
 micro_wake_word:
   models:
-    - model: http://<gateway>:8098/wakeword/hey_hannah.json
+    - model: http://<gateway>:8098/wakeword.json
 ```
 
 ESPHome downloads it while building, so the gateway has to run and be reachable from wherever you build.
