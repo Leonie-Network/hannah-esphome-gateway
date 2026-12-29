@@ -1,15 +1,17 @@
 import asyncio
 import io
+import logging
+import math
 import wave
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aioesphomeapi import VoiceAssistantEventType as Event
-from aioesphomeapi import VoiceAssistantFeature as Feature
+from aioesphomeapi import InvalidEncryptionKeyAPIError, VoiceAssistantFeature as Feature
 
 from esphome_gateway import config
-from esphome_gateway.audio import Endpoint, Endpointer, resample
+from esphome_gateway.audio import Endpoint, Endpointer, levels, resample
 from esphome_gateway.core import CoreLink
 from esphome_gateway.device import VoiceDevice, device_id_from_mac
 from esphome_gateway.media import MediaServer, local_address_towards
@@ -141,3 +143,36 @@ def test_a_turn_ends_even_if_the_audio_stops(monkeypatch, audio):
     core, client = asyncio.run(scenario())
     core.submit_audio.assert_not_called()
     assert events(client)[-2:] == [Event.VOICE_ASSISTANT_ERROR, Event.VOICE_ASSISTANT_RUN_END]
+
+
+def test_levels_in_dbfs():
+    assert levels(b"\x00\x00" * 4) == (-math.inf, -math.inf)
+    peak, average = levels(b"\x00\x40\x00\xc0")  # +-16384, half of full scale
+    assert round(peak) == round(average) == -6
+
+
+def test_a_connection_problem_is_explained_once(caplog):
+    async def scenario():
+        device, _, _ = make_device()
+        for _ in range(3):
+            await device.on_connect_error(InvalidEncryptionKeyAPIError("nope"))
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(scenario())
+    assert len(caplog.records) == 1
+    assert "wrong encryption key" in caplog.text
+
+
+@pytest.mark.parametrize("fetched", [True, False])
+def test_an_unfetched_answer_is_reported(caplog, monkeypatch, fetched):
+    monkeypatch.setattr("esphome_gateway.device._FETCH_CHECK_S", 0.0)
+
+    async def scenario():
+        device, _, _ = make_device()
+        device._media.was_fetched.return_value = fetched
+        device._expect_fetch("http://gateway/audio/a.wav")
+        await asyncio.sleep(0.01)
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(scenario())
+    assert ("did not fetch" in caplog.text) is not fetched

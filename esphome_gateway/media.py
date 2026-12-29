@@ -26,6 +26,7 @@ class MediaServer:
         self._advertise_host = advertise_host
         self._port = port
         self._files: OrderedDict[str, bytes] = OrderedDict()
+        self._fetched: set[str] = set()
         self._runner: web.AppRunner | None = None
 
     def add(self, pcm: bytes, sample_rate: int, local_address: str = "") -> str:
@@ -33,7 +34,8 @@ class MediaServer:
         name = f"{secrets.token_urlsafe(16)}.wav"
         self._files[name] = to_wav(pcm, sample_rate)
         while len(self._files) > _KEEP:
-            self._files.popitem(last=False)
+            old, _ = self._files.popitem(last=False)
+            self._fetched.discard(old)
         host = self._advertise_host or local_address
         if ":" in host:
             host = f"[{host}]"
@@ -42,10 +44,14 @@ class MediaServer:
     def get(self, name: str) -> bytes | None:
         return self._files.get(name)
 
+    def was_fetched(self, url: str) -> bool:
+        return url.rsplit("/", 1)[-1] in self._fetched
+
     async def _handle(self, request: web.Request) -> web.Response:
         data = self.get(request.match_info["name"])
         if data is None:
             raise web.HTTPNotFound()
+        self._fetched.add(request.match_info["name"])
         return web.Response(body=data, content_type="audio/wav")
 
     async def start(self) -> None:
