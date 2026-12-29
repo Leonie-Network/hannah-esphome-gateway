@@ -37,6 +37,10 @@ _QUIET_PEAK_DBFS = -30.0
 # Silence announced to open the microphone
 _LISTEN_SILENCE = bytes(SAMPLE_RATE // 5 * 2)
 _LISTEN_TIMEOUT_S = 15.0
+# The sound Core repeats until someone says stop
+_ALARM_SOUND = "alarm_ring"
+# A device may report the end a little before the audio's length has passed
+_SOUND_SLACK_S = 0.5
 
 
 def explain(error: Exception) -> str:
@@ -64,6 +68,8 @@ class VoiceDevice:
         self._media = media
         self._mqtt = mqtt
         self._opening_mic = False
+        self._sending_sound = False
+        self._sound_ends = 0.0
         self._media_key: int | None = None
         self._mute_key: int | None = None
         self._volume: int | None = None
@@ -362,14 +368,27 @@ class VoiceDevice:
         except (ValueError, TypeError, KeyError):
             log.warning("%s: invalid play_asset message %r", self.device_id, payload)
             return
+        # An ESPHome device queues what it is sent. Core repeats the alarm when it hears nothing back,
+        # so a queue would keep ringing long after "stop" and never report its end.
+        loop = asyncio.get_running_loop()
+        if self._sending_sound or loop.time() < self._sound_ends:
+            log.debug("%s: still playing a sound, skipping %r", self.device_id, asset_id)
+            return
+        if asset_id == _ALARM_SOUND and self._endpointer is not None:
+            log.debug("%s: listening, the alarm waits", self.device_id)
+            return
         ok = False
+        self._sending_sound = True
         try:
             pcm, sample_rate = from_wav(await assets.get(asset_id))
         except (AssetError, wave.Error, EOFError, ValueError) as exc:
             log.warning("%s: cannot play the sound %r: %s", self.device_id, asset_id, exc)
         else:
             log.info("%s: playing the sound %r", self.device_id, asset_id)
+            self._sound_ends = loop.time() + max(len(pcm) / 2 / sample_rate - _SOUND_SLACK_S, 0)
             ok = await self.play(pcm, sample_rate)
+        finally:
+            self._sending_sound = False
         if self._mqtt:
             self._mqtt.play_asset_result(self.device_id, asset_id, ok)
 

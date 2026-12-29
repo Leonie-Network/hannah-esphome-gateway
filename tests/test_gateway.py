@@ -441,3 +441,23 @@ def test_assets_config_from_the_environment():
     cfg = config.parse({"devices": [{"host": "d"}], "assets": {"url": "file"}},
                        env={"HANNAH_GATEWAY_ASSETS__TOKEN": "t"})
     assert (cfg.assets.url, cfg.assets.token) == ("file", "t")
+
+
+def test_sounds_are_not_queued_and_the_alarm_waits_while_listening():
+    async def scenario():
+        device, _, _ = make_device(Feature.VOICE_ASSISTANT | Feature.ANNOUNCE)
+        device.play = AsyncMock(return_value=True)
+        assets = MagicMock()
+        assets.get = AsyncMock(return_value=to_wav(b"\x01\x00" * 16000 * 5, 16000))
+        ring = '{"asset_id": "alarm_ring"}'
+        await device.play_asset(ring, assets)
+        await device.play_asset(ring, assets)  # five seconds of sound are still running
+        assert device.play.await_count == 1
+        device._sound_ends = 0
+        device._endpointer = object()
+        await device.play_asset(ring, assets)
+        assert device.play.await_count == 1
+        await device.play_asset('{"asset_id": "timer_jingle"}', assets)
+        assert device.play.await_count == 2
+
+    asyncio.run(scenario())
