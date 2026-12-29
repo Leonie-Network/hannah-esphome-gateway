@@ -16,6 +16,7 @@ from .audio import SAMPLE_RATE, Endpoint, Endpointer, levels, resample
 from .config import DeviceConfig, SpeechConfig
 from .core import CoreLink
 from .media import MediaServer, local_address_towards
+from .mqtt import MqttLink
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +28,9 @@ _WATCHDOG_MARGIN_S = 2.0
 _FETCH_CHECK_S = 10.0
 # Speech that stays below this peak is hardly recognisable
 _QUIET_PEAK_DBFS = -30.0
+# Silence announced to open the microphone
+_LISTEN_SILENCE = bytes(SAMPLE_RATE // 5 * 2)
+_LISTEN_TIMEOUT_S = 15.0
 
 
 def explain(error: Exception) -> str:
@@ -47,11 +51,13 @@ def device_id_from_mac(mac: str) -> str:
 
 class VoiceDevice:
     def __init__(self, config: DeviceConfig, speech: SpeechConfig, core: CoreLink, media: MediaServer,
-                 client: APIClient | None = None, zeroconf=None):
+                 client: APIClient | None = None, zeroconf=None, mqtt: MqttLink | None = None):
         self._config = config
         self._speech = speech
         self._core = core
         self._media = media
+        self._mqtt = mqtt
+        self._opening_mic = False
         self._zeroconf = zeroconf
         self.client = client or APIClient(
             config.host, config.port, "", noise_psk=config.encryption_key or None,
@@ -105,6 +111,8 @@ class VoiceDevice:
             handle_announcement_finished=self.handle_announcement_finished,
         )
         log.info("%s connected: %s, ESPHome %s", info.name, self.device_id, info.esphome_version)
+        if self._mqtt:
+            self._mqtt.watch(self.device_id)
         await self._core.satellite_online(self.device_id, self._config.host)
 
     async def on_disconnect(self, expected: bool) -> None:
@@ -112,6 +120,8 @@ class VoiceDevice:
         self._unsubscribe = None
         if self.device_id:
             log.info("%s disconnected", self.device_id)
+            if self._mqtt:
+                self._mqtt.unwatch(self.device_id)
             await self._core.satellite_gone(self.device_id)
 
     # ── Voice pipeline ───────────────────────────────────────────────────
@@ -229,6 +239,9 @@ class VoiceDevice:
             self.client.send_voice_assistant_audio(pcm[offset:offset + _SPEAKER_CHUNK])
             await asyncio.sleep(_SPEAKER_CHUNK / 2 / SAMPLE_RATE * 0.9)
         send(Event.VOICE_ASSISTANT_TTS_STREAM_END, None)
+        # Chunks go out slightly ahead of playback
+        await asyncio.sleep(len(pcm) / 2 / SAMPLE_RATE * 0.1)
+        self._playback_done()
 
     async def play(self, pcm: bytes, sample_rate: int) -> None:
         """An announcement Core started on its own."""
@@ -246,4 +259,31 @@ class VoiceDevice:
             log.warning("%s: announcement failed: %s", self.device_id, exc)
 
     async def handle_announcement_finished(self, finished) -> None:
+        """Sent after announcements and after spoken answers fetched by URL."""
         log.debug("%s: announcement finished", self.device_id)
+        if not self._opening_mic:
+            self._playback_done()
+
+    def _playback_done(self) -> None:
+        if self._mqtt:
+            log.info("%s: playback done", self.device_id)
+            self._mqtt.playback_done(self.device_id)
+
+    async def listen(self) -> None:
+        """Core asked a question: open the microphone without a wake word."""
+        needed = Feature.ANNOUNCE | Feature.START_CONVERSATION
+        if self.features & needed != needed:
+            log.warning("%s: this device cannot open its microphone on request (needs a media_player "
+                        "and a current ESPHome)", self.device_id)
+            return
+        log.info("%s: Core asked for the microphone", self.device_id)
+        url = self._media.add(_LISTEN_SILENCE, SAMPLE_RATE, self._local_address)
+        self._expect_fetch(url)
+        self._opening_mic = True
+        try:
+            await self.client.send_voice_assistant_announcement_await_response(
+                url, _LISTEN_TIMEOUT_S, start_conversation=True)
+        except (APIConnectionError, asyncio.TimeoutError) as exc:
+            log.warning("%s: could not open the microphone: %s", self.device_id, exc)
+        finally:
+            self._opening_mic = False

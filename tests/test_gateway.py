@@ -15,6 +15,7 @@ from esphome_gateway.audio import Endpoint, Endpointer, levels, resample
 from esphome_gateway.core import CoreLink
 from esphome_gateway.device import VoiceDevice, device_id_from_mac
 from esphome_gateway.media import MediaServer, local_address_towards
+from esphome_gateway.mqtt import MqttLink
 
 FRAME = 960  # 30 ms
 SPEECH = b"\x01" * FRAME
@@ -176,3 +177,51 @@ def test_an_unfetched_answer_is_reported(caplog, monkeypatch, fetched):
     with caplog.at_level(logging.WARNING):
         asyncio.run(scenario())
     assert ("did not fetch" in caplog.text) is not fetched
+
+
+def test_mqtt_config_and_environment_override():
+    raw = {"devices": [{"host": "d"}], "mqtt": {"host": "file", "username": "u"}}
+    mqtt = config.parse(raw, env={"HANNAH_GATEWAY_MQTT__HOST": "env", "HANNAH_GATEWAY_MQTT__PORT": "1884"}).mqtt
+    assert (mqtt.host, mqtt.port, mqtt.username) == ("env", 1884, "u")
+    assert config.parse({"devices": [{"host": "d"}]}, env={}).mqtt.host == ""
+
+
+@pytest.mark.parametrize("retain,topic,expected", [
+    (False, "hannah/satellite/aabb/listen", ["aabb"]),
+    (True, "hannah/satellite/aabb/listen", []),
+    (False, "hannah/satellite/other/listen", []),
+])
+def test_only_a_fresh_listen_for_a_known_device_counts(retain, topic, expected):
+    async def scenario():
+        heard = []
+
+        async def on_listen(device_id):
+            heard.append(device_id)
+
+        link = MqttLink(config.MqttConfig(), "gw")
+        link._loop, link._on_listen = asyncio.get_running_loop(), on_listen
+        link.watch("aabb")
+        link._message(None, None, SimpleNamespace(topic=topic, retain=retain))
+        await asyncio.sleep(0.01)
+        return heard
+
+    assert asyncio.run(scenario()) == expected
+
+
+def test_listen_opens_the_microphone_without_reporting_a_playback():
+    async def scenario():
+        device, _, client = make_device(
+            Feature.VOICE_ASSISTANT | Feature.ANNOUNCE | Feature.START_CONVERSATION)
+        device._mqtt = MagicMock()
+
+        async def announce(url, timeout, start_conversation):
+            assert start_conversation
+            await device.handle_announcement_finished(None)
+
+        client.send_voice_assistant_announcement_await_response = announce
+        await device.listen()
+        device._mqtt.playback_done.assert_not_called()
+        await device.handle_announcement_finished(None)
+        device._mqtt.playback_done.assert_called_once_with("aabb")
+
+    asyncio.run(scenario())
