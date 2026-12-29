@@ -266,6 +266,7 @@ class VoiceDevice:
 
     def _playback_done(self) -> None:
         if self._mqtt:
+            log.info("%s: playback done", self.device_id)
             self._mqtt.playback_done(self.device_id)
 
     async def listen(self) -> None:
@@ -275,7 +276,9 @@ class VoiceDevice:
             log.warning("%s: this device cannot open its microphone on request (needs a media_player "
                         "and a current ESPHome)", self.device_id)
             return
+        log.info("%s: Core asked for the microphone", self.device_id)
         url = self._media.add(_LISTEN_SILENCE, SAMPLE_RATE, self._local_address)
+        self._expect_fetch(url)
         self._opening_mic = True
         try:
             await self.client.send_voice_assistant_announcement_await_response(
