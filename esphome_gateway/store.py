@@ -90,7 +90,9 @@ class Settings:
     @property
     def mqtt(self) -> MqttConfig:
         configured, stored = self.configured_mqtt, self._mqtt
-        return MqttConfig(configured.host or stored.host, configured.port or stored.port or 1883,
+        # A broker from the config brings its port along
+        port = configured.port or (0 if configured.host else stored.port) or 1883
+        return MqttConfig(configured.host or stored.host, port,
                           configured.username or stored.username, configured.password or stored.password)
 
     @property

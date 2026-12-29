@@ -239,7 +239,7 @@ class WebUi:
         host, username, password = (
             "" if getattr(configured, key) else str(form.get(key, "")).strip()
             for key in ("host", "username", "password"))
-        port = "" if configured.port else str(form.get("port", "")).strip()
+        port = "" if configured.port or configured.host else str(form.get("port", "")).strip()
         if "/" in host or any(c.isspace() for c in host):
             return await self._settings_page("Der MQTT-Broker ist nur ein Hostname oder eine IP, ohne mqtt://.")
         if port and not _valid_port(port):
@@ -292,11 +292,12 @@ class WebUi:
 
     def _mqtt_card(self) -> str:
         configured, mqtt = self._settings.configured_mqtt, self._settings.mqtt
+        fixed_port = configured.port or configured.host
         fields = (_input("host", mqtt.host, "Broker", configured.host)
-                  + _input("port", mqtt.port, "1883", configured.port, ' size="6"')
+                  + _input("port", mqtt.port, "1883", fixed_port, ' size="6"')
                   + _input("username", mqtt.username, "Benutzer", configured.username)
                   + _secret("password", "Passwort", mqtt.password, configured.password))
-        fixed = [configured.host, configured.port, configured.username, configured.password]
+        fixed = [configured.host, fixed_port, configured.username, configured.password]
         status = _status(self._mqtt.connected) if mqtt.host else (
             "Ohne Broker: keine Rückfragen, keine Lautstärke, kein Mute, keine Töne.")
         return _card("/settings/mqtt", fields, all(fixed), status, any(fixed))

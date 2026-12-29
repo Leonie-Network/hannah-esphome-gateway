@@ -547,6 +547,7 @@ def test_mqtt_and_core_address_from_the_webui(tmp_path):
     assert stored().core_address == "core:50051"
     fixed = stored(mqtt=config.MqttConfig(host="env"), core_address="env:1")
     assert (fixed.mqtt.host, fixed.mqtt.password, fixed.core_address) == ("env", "secret", "env:1")
+    assert stored(mqtt=config.MqttConfig(host="env")).mqtt.port == 1883
     stored().save_mqtt("broker", 0, "", "")
     assert stored().mqtt.password == ""
 
