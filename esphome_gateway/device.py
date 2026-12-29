@@ -13,7 +13,8 @@ from aioesphomeapi import VoiceAssistantFeature as Feature
 from aioesphomeapi import MediaPlayerEntityState, MediaPlayerInfo, SwitchInfo, SwitchState
 
 from . import __version__
-from .audio import SAMPLE_RATE, Endpoint, Endpointer, levels, resample
+from .audio import (SAMPLE_RATE, Endpoint, Endpointer, from_esphome_volume, levels, resample,
+                    to_esphome_volume)
 from .config import DeviceConfig, SpeechConfig
 from .core import CoreLink
 from .media import MediaServer, local_address_towards
@@ -150,7 +151,7 @@ class VoiceDevice:
 
     def handle_state(self, state) -> None:
         if isinstance(state, MediaPlayerEntityState) and state.key == self._media_key:
-            percent = round(state.volume * 100)
+            percent = from_esphome_volume(state.volume)
             if percent != self._volume:
                 self._volume = percent
                 if self._mqtt:
@@ -174,7 +175,7 @@ class VoiceDevice:
             log.warning("%s: no media_player, cannot set the volume", self.device_id)
             return
         log.info("%s: volume %d %%", self.device_id, percent)
-        self.client.media_player_command(self._media_key, volume=percent / 100)
+        self.client.media_player_command(self._media_key, volume=to_esphome_volume(percent))
 
     def set_mute(self, payload: str) -> None:
         self._muted = payload.lower() in ("true", "1")

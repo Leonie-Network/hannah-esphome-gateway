@@ -12,7 +12,8 @@ from aioesphomeapi import InvalidEncryptionKeyAPIError, VoiceAssistantFeature as
 from aioesphomeapi import MediaPlayerEntityState, SwitchState
 
 from esphome_gateway import config
-from esphome_gateway.audio import Endpoint, Endpointer, levels, resample
+from esphome_gateway.audio import (Endpoint, Endpointer, from_esphome_volume, levels, resample,
+                                   to_esphome_volume)
 from esphome_gateway.core import CoreLink
 from esphome_gateway.device import VoiceDevice, device_id_from_mac
 from esphome_gateway.media import MediaServer, local_address_towards
@@ -241,7 +242,7 @@ def test_volume_and_mute_reach_the_device():
         return device, core, client
 
     device, core, client = asyncio.run(scenario())
-    client.media_player_command.assert_called_once_with(1, volume=0.4)
+    client.media_player_command.assert_called_once_with(1, volume=to_esphome_volume(40))
     client.switch_command.assert_called_once_with(2, True)
     device._mqtt.mute_state.assert_called_once_with("aabb", True)
     core.submit_audio.assert_not_called()
@@ -255,5 +256,11 @@ def test_states_are_reported_but_not_the_first_switch_state():
     device._mqtt.mute_state.assert_not_called()
     device.handle_state(SwitchState(key=2, state=True))
     device._mqtt.mute_state.assert_called_once_with("aabb", True)
-    device.handle_state(MediaPlayerEntityState(key=1, volume=0.6))
+    device.handle_state(MediaPlayerEntityState(key=1, volume=to_esphome_volume(60)))
     device._mqtt.volume_state.assert_called_once_with("aabb", 60)
+
+
+def test_volume_keeps_hannahs_loudness_curve():
+    assert (to_esphome_volume(0), to_esphome_volume(100)) == (0.0, 1.0)
+    assert to_esphome_volume(40) == pytest.approx(0.838, abs=0.001)  # -8 dB
+    assert all(from_esphome_volume(to_esphome_volume(p)) == p for p in range(101))

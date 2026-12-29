@@ -97,3 +97,20 @@ def resample(pcm: bytes, source_rate: int, target_rate: int = SAMPLE_RATE) -> by
         right = min(left + 1, last)
         target[i] = int(source[left] + (source[right] - source[left]) * (position - left))
     return target.tobytes()
+
+
+# ESPHome's software volume is linear in dB over this range, Hannah's is linear in amplitude
+_ESPHOME_RANGE_DB = 49.0
+
+
+def to_esphome_volume(percent: int) -> float:
+    """The media player value that sounds like this percentage on a Hannah satellite."""
+    if percent <= 0:
+        return 0.0
+    return max(0.01, 1 + 20 * math.log10(percent / 100) / _ESPHOME_RANGE_DB)
+
+
+def from_esphome_volume(volume: float) -> int:
+    if volume <= 0:
+        return 0
+    return min(100, round(100 * 10 ** ((volume - 1) * _ESPHOME_RANGE_DB / 20)))
