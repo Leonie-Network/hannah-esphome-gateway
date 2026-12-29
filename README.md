@@ -65,6 +65,21 @@ shown again. Devices from `config.yaml` can get a new key in the WebUI, but are 
 `devices:` may be left out entirely. Password and port can also be set with `HANNAH_GATEWAY_WEB__PASSWORD`
 and `HANNAH_GATEWAY_WEB__PORT`.
 
+## "Hey Hannah"
+
+The gateway brings the wake word of the Hannah satellites as a model for ESPHome. Point your device at it:
+
+```yaml
+micro_wake_word:
+  models:
+    - model: http://<gateway>:8098/wakeword.json
+```
+
+ESPHome downloads it while building, so the gateway has to run and be reachable from wherever you build.
+Like a satellite, the gateway prefers a model uploaded to the asset server as `wakeword` over the built-in
+one. After uploading a new one, build the device again.
+If it reacts too rarely or too often, change `probability_cutoff` (0.9) by setting it next to `model:`.
+
 ## Sounds
 
 The timer jingle, the alarm tone and the other short sounds come from Hannah's asset server, like on a
@@ -97,7 +112,7 @@ just as well.
 | Device discovery (mDNS) and WebUI | implemented |
 | LED states | see the example config |
 | Timer jingle, alarm tone, chimes | implemented, needs MQTT and the asset server |
-| "Hey Hannah" wake word | not yet |
+| "Hey Hannah" wake word | implemented, a model for the device |
 
 Without MQTT the gateway cannot report the end of a playback: Hannah then waits for a safety timeout
 after an announcement, and may skip a second one that follows right away.

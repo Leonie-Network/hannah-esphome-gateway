@@ -1,16 +1,25 @@
-"""Serves spoken answers to the devices, which fetch them by URL."""
+"""Serves spoken answers to the devices, which fetch them by URL, and the wake word model."""
 from __future__ import annotations
 
+import logging
 import secrets
 import socket
 from collections import OrderedDict
+from pathlib import Path
 
 from aiohttp import web
 
+from .assets import AssetClient, AssetError
 from .audio import to_wav
+
+log = logging.getLogger(__name__)
 
 # Only the latest answers are kept, a device fetches its URL right away
 _KEEP = 32
+# "Hey Hannah" for ESPHome's micro_wake_word; ESPHome downloads it while building the firmware
+_WAKEWORD = Path(__file__).parent / "wakeword"
+# The asset under which a newer model replaces the built-in one, as on a Hannah satellite
+_WAKEWORD_ASSET = "wakeword"
 
 
 def local_address_towards(peer: str) -> str:
@@ -22,7 +31,8 @@ def local_address_towards(peer: str) -> str:
 
 
 class MediaServer:
-    def __init__(self, advertise_host: str, port: int):
+    def __init__(self, advertise_host: str, port: int, assets: AssetClient | None = None):
+        self._assets = assets
         self._advertise_host = advertise_host
         self._port = port
         self._files: OrderedDict[str, bytes] = OrderedDict()
@@ -54,9 +64,32 @@ class MediaServer:
         self._fetched.add(request.match_info["name"])
         return web.Response(body=data, content_type="audio/wav")
 
-    async def start(self) -> None:
+    def app(self) -> web.Application:
         app = web.Application()
         app.router.add_get("/audio/{name}", self._handle)
+        app.router.add_get("/wakeword.json", self._manifest)
+        app.router.add_get("/wakeword.tflite", self._model)
+        return app
+
+    async def _manifest(self, request: web.Request) -> web.FileResponse:
+        return web.FileResponse(_WAKEWORD / "wakeword.json")
+
+    async def _model(self, request: web.Request) -> web.Response:
+        if self._assets:
+            try:
+                data = await self._assets.get(_WAKEWORD_ASSET)
+            except AssetError as exc:
+                log.info("Serving the built-in wake word model: %s", exc)
+            else:
+                if data[4:8] == b"TFL3":
+                    log.info("Serving the wake word model from the asset server")
+                    return web.Response(body=data, content_type="application/octet-stream")
+                log.warning("The asset %r is not a TFLite model, serving the built-in one", _WAKEWORD_ASSET)
+        return web.Response(body=(_WAKEWORD / "wakeword.tflite").read_bytes(),
+                            content_type="application/octet-stream")
+
+    async def start(self) -> None:
+        app = self.app()
         self._runner = web.AppRunner(app)
         await self._runner.setup()
         await web.TCPSite(self._runner, port=self._port).start()

@@ -43,12 +43,12 @@ async def probe(store: DeviceStore, mdns: Mdns) -> None:
 async def run(cfg: config_file.Config, store: DeviceStore, settings: AssetSettings, mdns: Mdns) -> None:
     identity.set_identity("esphome-gateway", version=__version__)
     core = CoreLink(cfg.hannah_address, cfg.gateway_id)
-    media = MediaServer(cfg.advertise_host, cfg.listen_port)
+    assets = AssetClient(settings)
+    media = MediaServer(cfg.advertise_host, cfg.listen_port, assets)
     await media.start()
     mqtt = MqttLink(cfg.mqtt, cfg.gateway_id)
     devices = DeviceManager(
         lambda device: VoiceDevice(device, cfg.speech, core, media, zeroconf=mdns.zeroconf, mqtt=mqtt))
-    assets = AssetClient(settings)
     web = WebUi(cfg.web.password, cfg.web.port, store, devices, mdns, settings, assets)
 
     async def play(device_id: str, pcm: bytes, sample_rate: int) -> None:

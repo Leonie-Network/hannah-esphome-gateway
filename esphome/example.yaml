@@ -22,6 +22,7 @@ substitutions:
   pin_volume_down: GPIO11
   pin_ring: GPIO48
   ring_leds: "12"
+  gateway: "192.168.1.10" # where the gateway runs, the wake word model comes from there
 
 esphome:
   name: ${name}
@@ -122,7 +123,8 @@ media_player:
 micro_wake_word:
   microphone: mic
   models:
-    - model: okay_nabu
+    # "Hey Hannah", downloaded from the gateway while building. Or one of ESPHome's own: okay_nabu
+    - model: http://${gateway}:8098/wakeword.json
   on_wake_word_detected:
     - script.execute:
         id: talk
