@@ -9,6 +9,11 @@ http:
   # advertise_host: "192.168.1.10" # detected automatically; set it if the devices reach the
   #                                # gateway under another address (Docker bridge network)
 
+# web:                           # WebUI to add devices and see their state, off without a password
+#   password: ""
+#   port: 8099
+#   devices_file: ""             # default: devices.json next to this file
+
 # mqtt:                          # Hannah's broker, needed for follow-up questions
 #   host: "192.168.1.5"
 #   port: 1883

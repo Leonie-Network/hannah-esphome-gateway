@@ -76,7 +76,10 @@ class VoiceDevice:
         self._turn: asyncio.Task | None = None
         self._watchdog: asyncio.Task | None = None
         self._local_address = ""
-        self._problem = ""
+        self.problem = ""
+        self.connected = False
+        self.name = ""
+        self.version = ""
         self._unsubscribe = None
         self._reconnect: ReconnectLogic | None = None
 
@@ -90,15 +93,16 @@ class VoiceDevice:
         if self._reconnect:
             await self._reconnect.stop()
         await self.client.disconnect()
+        await self.on_disconnect(True)
 
     async def on_connect_error(self, error: Exception) -> None:
         problem = explain(error)
-        if problem != self._problem:  # it retries forever, say it once
-            self._problem = problem
+        if problem != self.problem:  # it retries forever, say it once
+            self.problem = problem
             log.warning("%s: cannot connect: %s", self._config.host, problem)
 
     async def on_connect(self) -> None:
-        self._problem = ""
+        self.problem = ""
         try:
             info = await self.client.device_info()
         except APIConnectionError as exc:
@@ -108,7 +112,9 @@ class VoiceDevice:
         if not self.features & Feature.VOICE_ASSISTANT:
             log.warning("%s (%s, ESPHome %s) has no voice assistant, ignoring it",
                         info.name, self._config.host, info.esphome_version)
+            self.problem = "no voice assistant on this device"
             return
+        self.connected, self.name, self.version = True, info.name, info.esphome_version
         self.device_id = device_id_from_mac(info.mac_address)
         self._local_address = local_address_towards(self.client.connected_address)
         self._unsubscribe = self.client.subscribe_voice_assistant(
@@ -124,6 +130,7 @@ class VoiceDevice:
         await self._core.satellite_online(self.device_id, self._config.host)
 
     async def on_disconnect(self, expected: bool) -> None:
+        self.connected = False
         self._cancel_turn()
         self._unsubscribe = None
         if self.device_id:

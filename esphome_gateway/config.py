@@ -31,6 +31,12 @@ class MqttConfig:
 
 
 @dataclass
+class WebConfig:
+    password: str = ""  # empty: the WebUI is off
+    port: int = 8099
+
+
+@dataclass
 class Config:
     hannah_address: str
     devices: list[DeviceConfig]
@@ -39,25 +45,30 @@ class Config:
     listen_port: int = 8098
     speech: SpeechConfig = field(default_factory=SpeechConfig)
     mqtt: MqttConfig = field(default_factory=MqttConfig)
+    web: WebConfig = field(default_factory=WebConfig)
+    devices_file: str = ""  # empty: devices.json next to the config file
 
 
-def parse_mqtt(raw: dict, env) -> MqttConfig:
-    """The `mqtt` block; a set environment variable wins over the file."""
+def parse_block(cls, name: str, raw: dict, env):
+    """A config block; a set environment variable wins over the file."""
     values = dict(raw)
-    for key in ("host", "port", "username", "password"):
-        value = env.get(f"HANNAH_GATEWAY_MQTT__{key.upper()}")
+    values.pop("devices_file", None)
+    for key in cls.__dataclass_fields__:
+        value = env.get(f"HANNAH_GATEWAY_{name.upper()}__{key.upper()}")
         if value:
             values[key] = value
-    config = MqttConfig(**values)
+    config = cls(**values)
     config.port = int(config.port)
+    config.password = str(config.password or "")
     return config
 
 
 def parse(raw: dict, env=os.environ) -> Config:
     http = raw.get("http") or {}
     devices = [DeviceConfig(**entry) for entry in raw.get("devices") or []]
-    if not devices:
-        raise ValueError("config: no devices configured")
+    web = parse_block(WebConfig, "web", raw.get("web") or {}, env)
+    if not devices and not web.password:
+        raise ValueError("config: configure devices, or set web.password to add them in the WebUI")
     return Config(
         hannah_address=(raw.get("hannah") or {}).get("address", "127.0.0.1:50051"),
         advertise_host=http.get("advertise_host") or "",
@@ -65,7 +76,9 @@ def parse(raw: dict, env=os.environ) -> Config:
         gateway_id=(raw.get("gateway") or {}).get("id", "esphome-gateway"),
         devices=devices,
         speech=SpeechConfig(**(raw.get("speech") or {})),
-        mqtt=parse_mqtt(raw.get("mqtt") or {}, env),
+        mqtt=parse_block(MqttConfig, "mqtt", raw.get("mqtt") or {}, env),
+        web=web,
+        devices_file=(raw.get("web") or {}).get("devices_file") or "",
     )
 
 
