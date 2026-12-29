@@ -7,6 +7,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aiohttp import encode_basic_auth
+from aiohttp.test_utils import TestClient, TestServer
 from aioesphomeapi import VoiceAssistantEventType as Event
 from aioesphomeapi import InvalidEncryptionKeyAPIError, VoiceAssistantFeature as Feature
 from aioesphomeapi import MediaPlayerEntityState, SwitchState
@@ -18,6 +20,8 @@ from esphome_gateway.core import CoreLink
 from esphome_gateway.device import VoiceDevice, device_id_from_mac
 from esphome_gateway.media import MediaServer, local_address_towards
 from esphome_gateway.mqtt import MqttLink
+from esphome_gateway.store import DeviceStore
+from esphome_gateway.web import WebUi
 
 FRAME = 960  # 30 ms
 SPEECH = b"\x01" * FRAME
@@ -264,3 +268,53 @@ def test_volume_keeps_hannahs_loudness_curve():
     assert (to_esphome_volume(0), to_esphome_volume(100)) == (0.0, 1.0)
     assert to_esphome_volume(40) == pytest.approx(0.838, abs=0.001)  # -8 dB
     assert all(from_esphome_volume(to_esphome_volume(p)) == p for p in range(101))
+
+
+KEY = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+
+
+def test_web_password_allows_a_config_without_devices():
+    cfg = config.parse({}, env={"HANNAH_GATEWAY_WEB__PASSWORD": "secret"})
+    assert (cfg.devices, cfg.web.password, cfg.web.port) == ([], "secret", 8099)
+
+
+def test_stored_devices_survive_a_restart_and_override_the_config(tmp_path):
+    path = str(tmp_path / "devices.json")
+    configured = [config.DeviceConfig("a", encryption_key="old")]
+    store = DeviceStore(path, configured)
+    store.save(config.DeviceConfig("a", encryption_key="new"))
+    store.save(config.DeviceConfig("b"))
+    again = DeviceStore(path, configured)
+    assert [(d.host, d.encryption_key) for d in again.devices()] == [("a", "new"), ("b", "")]
+    again.remove("b")
+    assert [d.host for d in DeviceStore(path, configured).devices()] == ["a"]
+
+
+def test_webui_needs_the_password_adds_devices_and_hides_keys(tmp_path):
+    async def scenario():
+        store = DeviceStore(str(tmp_path / "devices.json"), [])
+        manager = MagicMock()
+        manager.apply, manager.remove = AsyncMock(), AsyncMock()
+        manager.get.return_value, manager.all.return_value = None, []
+        mdns = MagicMock()
+        mdns.discovered = AsyncMock(return_value=[])
+        async with TestClient(TestServer(WebUi("secret", 0, store, manager, mdns).app())) as client:
+            login = encode_basic_auth("x", "secret")
+            auth = {"Authorization": login}
+            origin = {**auth, "Origin": f"http://{client.host}:{client.port}"}
+            assert (await client.get("/")).status == 401
+            assert (await client.get("/", headers={"Authorization": encode_basic_auth("x", "wrong")})).status == 401
+            form = {"host": "d.local", "key": KEY}
+            foreign = await client.post("/device", data=form, headers={**auth, "Origin": "http://evil"})
+            assert foreign.status == 403
+            bad = await client.post("/device", data={"host": "d.local", "key": "nope"}, headers=origin)
+            assert "ungültig" in await bad.text()
+            assert not store.devices()
+            page = await (await client.post("/device", data=form, headers=origin)).text()
+            assert "d.local" in page and KEY not in page
+            manager.apply.assert_awaited_once_with(config.DeviceConfig("d.local", 6053, KEY))
+            await client.post("/remove", data={"host": "d.local"}, headers=origin)
+            manager.remove.assert_awaited_once_with("d.local")
+            assert not store.devices()
+
+    asyncio.run(scenario())

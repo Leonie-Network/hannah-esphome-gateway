@@ -9,5 +9,5 @@ WORKDIR /app
 COPY --from=build /install /usr/local
 COPY main.py ./
 COPY esphome_gateway ./esphome_gateway
-EXPOSE 8098
+EXPOSE 8098 8099
 CMD ["python", "main.py", "--config", "/config/config.yaml"]
