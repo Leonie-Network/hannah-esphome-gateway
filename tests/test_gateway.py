@@ -445,20 +445,20 @@ def test_assets_config_from_the_environment():
 
 def test_sounds_are_not_queued_and_the_alarm_waits_while_listening():
     async def scenario():
-        device, _, _ = make_device(Feature.VOICE_ASSISTANT | Feature.ANNOUNCE)
-        device.play = AsyncMock(return_value=True)
+        device, _, client = make_device(Feature.VOICE_ASSISTANT | Feature.ANNOUNCE)
+        sent = client.send_voice_assistant_announcement_await_response = AsyncMock()
         assets = MagicMock()
         assets.get = AsyncMock(return_value=to_wav(b"\x01\x00" * 16000 * 5, 16000))
         ring = '{"asset_id": "alarm_ring"}'
         await device.play_asset(ring, assets)
         await device.play_asset(ring, assets)  # five seconds of sound are still running
-        assert device.play.await_count == 1
+        assert sent.await_count == 1
         device._sound_ends = 0
         device._endpointer = object()
         await device.play_asset(ring, assets)
-        assert device.play.await_count == 1
+        assert sent.await_count == 1
         await device.play_asset('{"asset_id": "timer_jingle"}', assets)
-        assert device.play.await_count == 2
+        assert sent.await_count == 2
 
     asyncio.run(scenario())
 
@@ -484,5 +484,28 @@ def test_the_alarm_waits_while_core_works_on_the_answer():
         await device.play_asset('{"asset_id": "alarm_ring"}', MagicMock())
         device.play.assert_not_awaited()
         device._turn.cancel()
+
+    asyncio.run(scenario())
+
+
+def test_the_alarm_is_not_queued_behind_an_announcement():
+    async def scenario():
+        device, _, client = make_device(Feature.VOICE_ASSISTANT | Feature.ANNOUNCE)
+        device._mqtt = MagicMock()
+        ended = asyncio.Event()
+
+        async def announce(url, timeout):
+            await ended.wait()
+
+        client.send_voice_assistant_announcement_await_response = announce
+        speaking = asyncio.create_task(device.play(b"\x01\x00" * 16000 * 4, 16000))
+        await asyncio.sleep(0)
+        assets = MagicMock()
+        await device.play_asset('{"asset_id": "alarm_ring"}', assets)
+        assets.get.assert_not_called()
+        await device.handle_announcement_finished(None)  # the button cut the announcement short
+        device._mqtt.playback_done.assert_not_called()
+        ended.set()
+        await speaking
 
     asyncio.run(scenario())

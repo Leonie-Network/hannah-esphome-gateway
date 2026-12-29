@@ -70,6 +70,7 @@ class VoiceDevice:
         self._opening_mic = False
         self._sending_sound = False
         self._sound_ends = 0.0
+        self._announcing = asyncio.Lock()
         self._media_key: int | None = None
         self._mute_key: int | None = None
         self._volume: int | None = None
@@ -372,12 +373,16 @@ class VoiceDevice:
         # so a queue would keep ringing long after "stop" and never report its end.
         loop = asyncio.get_running_loop()
         if self._sending_sound or loop.time() < self._sound_ends:
-            log.debug("%s: still playing a sound, skipping %r", self.device_id, asset_id)
+            log.info("%s: still playing, skipping %r", self.device_id, asset_id)
             return
         # Also while Core is still working on what was said: it may well be "stop"
         in_a_turn = self._endpointer is not None or (self._turn is not None and not self._turn.done())
         if asset_id == _ALARM_SOUND and in_a_turn:
             log.info("%s: someone is talking, the alarm waits", self.device_id)
+            return
+        # Not behind an announcement either: Core sends the alarm again once that has ended
+        if asset_id == _ALARM_SOUND and self._announcing.locked():
+            log.info("%s: an announcement is playing, the alarm waits", self.device_id)
             return
         ok = False
         self._sending_sound = True
@@ -387,7 +392,6 @@ class VoiceDevice:
             log.warning("%s: cannot play the sound %r: %s", self.device_id, asset_id, exc)
         else:
             log.info("%s: playing the sound %r", self.device_id, asset_id)
-            self._sound_ends = loop.time() + max(len(pcm) / 2 / sample_rate - _SOUND_SLACK_S, 0)
             ok = await self.play(pcm, sample_rate)
         finally:
             self._sending_sound = False
@@ -400,10 +404,14 @@ class VoiceDevice:
             if self.features & Feature.SPEAKER:
                 await self._stream(pcm, sample_rate)
             elif self.features & Feature.ANNOUNCE:
-                url = self._media.add(pcm, sample_rate, self._local_address)
-                self._expect_fetch(url)
-                await self.client.send_voice_assistant_announcement_await_response(
-                    url, _ANNOUNCE_TIMEOUT_S)
+                # One at a time: the device would queue them, and nothing would tell when which one ran
+                async with self._announcing:
+                    url = self._media.add(pcm, sample_rate, self._local_address)
+                    self._expect_fetch(url)
+                    length = len(pcm) / 2 / sample_rate
+                    self._sound_ends = asyncio.get_running_loop().time() + max(length - _SOUND_SLACK_S, 0)
+                    await self.client.send_voice_assistant_announcement_await_response(
+                        url, _ANNOUNCE_TIMEOUT_S)
             else:
                 log.warning("%s: this device cannot play announcements", self.device_id)
                 return False
