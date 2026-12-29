@@ -9,7 +9,7 @@ import time
 
 import aiohttp
 
-from .store import AssetSettings
+from .store import Settings
 
 log = logging.getLogger(__name__)
 
@@ -28,7 +28,7 @@ class AssetError(Exception):
 class AssetClient:
     """Fetches sounds when they are needed and keeps them in memory."""
 
-    def __init__(self, settings: AssetSettings):
+    def __init__(self, settings: Settings):
         self._settings = settings
         self._source: tuple[str, str] = ("", "")
         self._manifest: dict = {}

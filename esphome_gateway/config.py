@@ -25,9 +25,14 @@ class SpeechConfig:
 @dataclass
 class MqttConfig:
     host: str = ""  # empty: MQTT is off
-    port: int = 1883
+    port: int = 0  # 0: 1883
     username: str = ""
     password: str = ""
+
+
+@dataclass
+class HannahConfig:
+    address: str = ""  # empty: enter it in the WebUI, or Core on this host
 
 
 @dataclass
@@ -44,7 +49,7 @@ class WebConfig:
 
 @dataclass
 class Config:
-    hannah_address: str
+    hannah_address: str  # empty: not set in the file or environment
     devices: list[DeviceConfig]
     advertise_host: str = ""  # empty: detected per device
     gateway_id: str = "esphome-gateway"
@@ -78,7 +83,7 @@ def parse(raw: dict, env=os.environ) -> Config:
     if not devices and not web.password:
         raise ValueError("config: configure devices, or set web.password to add them in the WebUI")
     return Config(
-        hannah_address=(raw.get("hannah") or {}).get("address", "127.0.0.1:50051"),
+        hannah_address=parse_block(HannahConfig, "hannah", raw.get("hannah") or {}, env).address,
         advertise_host=http.get("advertise_host") or "",
         listen_port=int(http.get("listen_port", 8098)),
         gateway_id=(raw.get("gateway") or {}).get("id", "esphome-gateway"),

@@ -17,7 +17,7 @@ from esphome_gateway.manager import DeviceManager
 from esphome_gateway.mdns import Mdns
 from esphome_gateway.media import MediaServer
 from esphome_gateway.mqtt import MqttLink
-from esphome_gateway.store import AssetSettings, DeviceStore
+from esphome_gateway.store import DeviceStore, Settings
 from esphome_gateway.web import WebUi
 
 log = logging.getLogger("esphome_gateway")
@@ -40,16 +40,16 @@ async def probe(store: DeviceStore, mdns: Mdns) -> None:
             await client.disconnect()
 
 
-async def run(cfg: config_file.Config, store: DeviceStore, settings: AssetSettings, mdns: Mdns) -> None:
+async def run(cfg: config_file.Config, store: DeviceStore, settings: Settings, mdns: Mdns) -> None:
     identity.set_identity("esphome-gateway", version=__version__)
-    core = CoreLink(cfg.hannah_address, cfg.gateway_id)
+    core = CoreLink(settings.core_address, cfg.gateway_id)
     assets = AssetClient(settings)
     media = MediaServer(cfg.advertise_host, cfg.listen_port, assets)
     await media.start()
-    mqtt = MqttLink(cfg.mqtt, cfg.gateway_id)
+    mqtt = MqttLink(settings.mqtt, cfg.gateway_id)
     devices = DeviceManager(
         lambda device: VoiceDevice(device, cfg.speech, core, media, zeroconf=mdns.zeroconf, mqtt=mqtt))
-    web = WebUi(cfg.web.password, cfg.web.port, store, devices, mdns, settings, assets)
+    web = WebUi(cfg.web.password, cfg.web.port, store, devices, mdns, settings, assets, core, mqtt)
 
     async def play(device_id: str, pcm: bytes, sample_rate: int) -> None:
         for device in devices.by_id(device_id):
@@ -84,7 +84,7 @@ async def run(cfg: config_file.Config, store: DeviceStore, settings: AssetSettin
         await media.stop()
 
 
-async def start(cfg: config_file.Config, store: DeviceStore, settings: AssetSettings,
+async def start(cfg: config_file.Config, store: DeviceStore, settings: Settings,
                 only_probe: bool) -> None:
     mdns = Mdns()
     await mdns.start()
@@ -105,7 +105,8 @@ def main() -> None:
     cfg = config_file.load(args.config)
     devices_file = cfg.devices_file or os.path.join(os.path.dirname(os.path.abspath(args.config)), "devices.json")
     store = DeviceStore(devices_file, cfg.devices)
-    settings = AssetSettings(os.path.join(os.path.dirname(devices_file), "settings.json"), cfg.assets)
+    settings = Settings(os.path.join(os.path.dirname(devices_file), "settings.json"),
+                        cfg.assets, cfg.mqtt, cfg.hannah_address)
     try:
         asyncio.run(start(cfg, store, settings, args.probe))
     except KeyboardInterrupt:

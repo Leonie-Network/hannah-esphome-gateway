@@ -1,8 +1,9 @@
 gateway:
   id: esphome-gateway            # shown in the Hannah Core log
 
-hannah:
-  address: "127.0.0.1:50051"     # gRPC address of Hannah Core
+# What is set here cannot be changed in the WebUI: leave out what you want to enter there.
+# hannah:
+#   address: "192.168.1.5:50051"  # gRPC address of Hannah Core, default 127.0.0.1:50051
 
 http:
   listen_port: 8098              # devices fetch spoken answers from here
@@ -14,7 +15,7 @@ http:
 #   port: 8099
 #   devices_file: ""             # default: devices.json next to this file
 
-# mqtt:                          # Hannah's broker, needed for follow-up questions
+# mqtt:                          # Hannah's broker, needed for follow-up questions; or WebUI
 #   host: "192.168.1.5"
 #   port: 1883
 #   username: ""
