@@ -413,6 +413,11 @@ class VoiceDevice:
     async def handle_announcement_finished(self, finished) -> None:
         """Sent after announcements and after spoken answers fetched by URL."""
         log.debug("%s: announcement finished", self.device_id)
+        if asyncio.get_running_loop().time() < self._sound_ends:
+            # Someone cut a sound short to talk. Reported as done, Core would send the next alarm
+            # right away, into the microphone that is just opening.
+            self._sound_ends = 0.0
+            return
         if not self._opening_mic:
             self._playback_done()
 

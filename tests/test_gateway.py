@@ -461,3 +461,16 @@ def test_sounds_are_not_queued_and_the_alarm_waits_while_listening():
         assert device.play.await_count == 2
 
     asyncio.run(scenario())
+
+
+def test_a_sound_cut_short_is_not_reported_as_played():
+    async def scenario():
+        device, _, _ = make_device()
+        device._mqtt = MagicMock()
+        device._sound_ends = asyncio.get_running_loop().time() + 4
+        await device.handle_announcement_finished(None)
+        device._mqtt.playback_done.assert_not_called()
+        await device.handle_announcement_finished(None)  # whatever ends next counts again
+        device._mqtt.playback_done.assert_called_once_with("aabb")
+
+    asyncio.run(scenario())
