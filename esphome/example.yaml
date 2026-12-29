@@ -22,6 +22,18 @@ substitutions:
 
 esphome:
   name: ${name}
+  on_boot:
+    priority: -100 # LEDs: only now the ring may be written to, earlier it crashes
+    then:
+      - globals.set:
+          id: booted
+          value: "true"
+      - script.execute: ring_idle
+
+globals: # LEDs
+  - id: booted
+    type: bool
+    initial_value: "false"
 
 esp32:
   board: esp32-s3-devkitc-1
@@ -240,28 +252,32 @@ script:
       - script.execute: ring_idle
   - id: ring_idle # muted: dim red, unread messages: dim yellow, otherwise off
     then:
-      - if:
+      - if: # not while booting, the ring is not ready then
           condition:
-            switch.is_on: mute
+            lambda: return id(booted);
           then:
-            - light.turn_on:
-                id: ring
-                brightness: !lambda return id(led_brightness).state / 100.0f;
-                red: 5%
-                green: 0%
-                blue: 0%
-                effect: None
-          else:
             - if:
                 condition:
-                  switch.is_on: notifications
+                  switch.is_on: mute
                 then:
                   - light.turn_on:
                       id: ring
                       brightness: !lambda return id(led_brightness).state / 100.0f;
-                      red: 6%
-                      green: 5%
+                      red: 5%
+                      green: 0%
                       blue: 0%
                       effect: None
                 else:
-                  - light.turn_off: ring
+                  - if:
+                      condition:
+                        switch.is_on: notifications
+                      then:
+                        - light.turn_on:
+                            id: ring
+                            brightness: !lambda return id(led_brightness).state / 100.0f;
+                            red: 6%
+                            green: 5%
+                            blue: 0%
+                            effect: None
+                      else:
+                        - light.turn_off: ring
