@@ -9,6 +9,12 @@ http:
   # advertise_host: "192.168.1.10" # detected automatically; set it if the devices reach the
   #                                # gateway under another address (Docker bridge network)
 
+# mqtt:                          # Hannah's broker, needed for follow-up questions
+#   host: "192.168.1.5"
+#   port: 1883
+#   username: ""
+#   password: ""
+
 devices:
   - host: "voice-pe.local"       # IP or host name of the ESPHome device
     # port: 6053

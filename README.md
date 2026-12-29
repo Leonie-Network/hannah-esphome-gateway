@@ -44,6 +44,13 @@ devices: `.local` names are slow or do not resolve inside a container.
 
 After the first start, assign each device a room in Hannah, as for any other satellite.
 
+## MQTT
+
+With an `mqtt` block pointing at the broker Hannah uses, Hannah can ask a question and the device
+listens for the answer without a new wake word. The device needs a `media_player` for that. Each value
+can also be set by environment variable, which wins over the file: `HANNAH_GATEWAY_MQTT__HOST`,
+`HANNAH_GATEWAY_MQTT__PORT`, `HANNAH_GATEWAY_MQTT__USERNAME`, `HANNAH_GATEWAY_MQTT__PASSWORD`.
+
 ## What works
 
 | | |
@@ -51,11 +58,11 @@ After the first start, assign each device a room in Hannah, as for any other sat
 | Wake word or button, spoken command, spoken answer | implemented |
 | Announcements and notifications | implemented |
 | Volume, mute, do-not-disturb | not yet |
-| Follow-up questions without a new wake word | not yet |
+| Follow-up questions without a new wake word | implemented, needs MQTT and a `media_player` |
 | Device discovery (mDNS) | not yet, list the devices in the config |
 | Timers, LED states, "Hey Hannah" wake word | not yet |
 
-Because the gateway does not report the end of a playback yet, Hannah waits for a safety timeout
+Without MQTT the gateway cannot report the end of a playback: Hannah then waits for a safety timeout
 after an announcement, and may skip a second one that follows right away.
 
 ## Development

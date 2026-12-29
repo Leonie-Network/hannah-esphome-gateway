@@ -11,5 +11,8 @@ protobuf>=7.35.0
 aiohttp>=3.10
 webrtcvad-wheels>=2.0.14
 
+# Follow-up questions
+paho-mqtt>=2.1
+
 # Config
 pyyaml>=6.0

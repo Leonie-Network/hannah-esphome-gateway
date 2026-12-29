@@ -13,6 +13,7 @@ from esphome_gateway.core import CoreLink
 from esphome_gateway.device import VoiceDevice
 from esphome_gateway.mdns import Mdns
 from esphome_gateway.media import MediaServer
+from esphome_gateway.mqtt import MqttLink
 
 log = logging.getLogger("esphome_gateway")
 
@@ -39,7 +40,8 @@ async def run(cfg: config_file.Config, mdns: Mdns) -> None:
     core = CoreLink(cfg.hannah_address, cfg.gateway_id)
     media = MediaServer(cfg.advertise_host, cfg.listen_port)
     await media.start()
-    devices = [VoiceDevice(device, cfg.speech, core, media, zeroconf=mdns.zeroconf)
+    mqtt = MqttLink(cfg.mqtt, cfg.gateway_id)
+    devices = [VoiceDevice(device, cfg.speech, core, media, zeroconf=mdns.zeroconf, mqtt=mqtt)
                for device in cfg.devices]
 
     async def play(device_id: str, pcm: bytes, sample_rate: int) -> None:
@@ -47,7 +49,13 @@ async def run(cfg: config_file.Config, mdns: Mdns) -> None:
             if device.device_id == device_id:
                 await device.play(pcm, sample_rate)
 
+    async def listen(device_id: str) -> None:
+        for device in devices:
+            if device.device_id == device_id:
+                await device.listen()
+
     try:
+        mqtt.start(listen)
         for device in devices:
             await device.start()
         await core.run(play)
@@ -55,6 +63,7 @@ async def run(cfg: config_file.Config, mdns: Mdns) -> None:
         for device in devices:
             await device.stop()
         await core.close()
+        mqtt.stop()
         await media.stop()
 
 
