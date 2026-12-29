@@ -374,8 +374,10 @@ class VoiceDevice:
         if self._sending_sound or loop.time() < self._sound_ends:
             log.debug("%s: still playing a sound, skipping %r", self.device_id, asset_id)
             return
-        if asset_id == _ALARM_SOUND and self._endpointer is not None:
-            log.debug("%s: listening, the alarm waits", self.device_id)
+        # Also while Core is still working on what was said: it may well be "stop"
+        in_a_turn = self._endpointer is not None or (self._turn is not None and not self._turn.done())
+        if asset_id == _ALARM_SOUND and in_a_turn:
+            log.info("%s: someone is talking, the alarm waits", self.device_id)
             return
         ok = False
         self._sending_sound = True

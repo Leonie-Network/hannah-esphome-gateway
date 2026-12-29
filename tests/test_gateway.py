@@ -474,3 +474,15 @@ def test_a_sound_cut_short_is_not_reported_as_played():
         device._mqtt.playback_done.assert_called_once_with("aabb")
 
     asyncio.run(scenario())
+
+
+def test_the_alarm_waits_while_core_works_on_the_answer():
+    async def scenario():
+        device, _, _ = make_device(Feature.VOICE_ASSISTANT | Feature.ANNOUNCE)
+        device.play = AsyncMock(return_value=True)
+        device._turn = asyncio.create_task(asyncio.sleep(1))
+        await device.play_asset('{"asset_id": "alarm_ring"}', MagicMock())
+        device.play.assert_not_awaited()
+        device._turn.cancel()
+
+    asyncio.run(scenario())
