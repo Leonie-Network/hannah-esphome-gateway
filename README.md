@@ -98,7 +98,7 @@ be played, Hannah is told, and an alarm speaks instead.
 ## LEDs and the example config
 
 [esphome/example.yaml](esphome/example.yaml) is a neutral starting point for a device of your own, with
-the ring colours of a Hannah satellite. The states while talking (listening, thinking, speaking, error,
+the ring colours of a Hannah satellite. It needs ESPHome 2026.9 or newer. The states while talking (listening, thinking, speaking, error,
 muted) are pure ESPHome. From Hannah the gateway passes on unread messages (a switch with
 "notification" in its name) and the ring brightness (a number with "brightness" in its name). The
 example also has a talk button, which like the wake word stops a playing sound first (so "stop" can be
