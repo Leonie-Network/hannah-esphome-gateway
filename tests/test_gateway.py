@@ -594,3 +594,11 @@ def test_a_new_core_address_restarts_the_stream():
         return seen
 
     assert asyncio.run(scenario()) == ["old:1", "new:2"]
+
+
+def test_the_environment_is_enough_without_a_config_file(tmp_path, monkeypatch):
+    path = str(tmp_path / "config.yaml")
+    with pytest.raises(ValueError):
+        config.load(path)
+    monkeypatch.setenv("HANNAH_GATEWAY_WEB__PASSWORD", "secret")
+    assert config.load(path).web.password == "secret"

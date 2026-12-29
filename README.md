@@ -37,7 +37,7 @@ With Docker, using the published image (`latest` follows `main`):
 docker run -d --restart unless-stopped -p 8098:8098 -p 8099:8099 -v /path/to/config:/config ghcr.io/leonie-network/hannah-esphome-gateway
 ```
 
-Put your `config.yaml` into `/path/to/config`; the WebUI writes its devices there, so do not mount it
+The `config.yaml` is optional if `HANNAH_GATEWAY_WEB__PASSWORD` is set. Put it into `/path/to/config`; the WebUI writes its devices there, so do not mount it
 read-only. mDNS discovery needs the container in the devices' network, a bridge network does not see it. In a bridge network like this, set
 `http.advertise_host` to the address under which the devices reach the host. If the container has its
 own address in the devices' network, leave it out: the gateway detects it. Use IP addresses for the

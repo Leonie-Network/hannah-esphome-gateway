@@ -97,5 +97,9 @@ def parse(raw: dict, env=os.environ) -> Config:
 
 
 def load(path: str) -> Config:
-    with open(path, encoding="utf-8") as handle:
-        return parse(yaml.safe_load(handle) or {})
+    """Without a file the environment has to say enough on its own."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return parse(yaml.safe_load(handle) or {})
+    except FileNotFoundError:
+        return parse({})
