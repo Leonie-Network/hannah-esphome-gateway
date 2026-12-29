@@ -70,8 +70,10 @@ and `HANNAH_GATEWAY_WEB__PORT`.
 [esphome/example.yaml](esphome/example.yaml) is a neutral starting point for a device of your own, with
 the ring colours of a Hannah satellite. The states while talking (listening, thinking, speaking, error,
 muted) are pure ESPHome. From Hannah the gateway passes on unread messages (a switch with
-"notification" in its name) and the ring brightness (a number with "brightness" in its name). All of
-this is optional, a device without LEDs works just as well.
+"notification" in its name) and the ring brightness (a number with "brightness" in its name). The
+example also has two volume keys, which change the volume in steps of 10 % like on a Hannah satellite
+and show it as a white bar on the ring. All of this is optional, a device without LEDs or keys works
+just as well.
 
 ## What works
 

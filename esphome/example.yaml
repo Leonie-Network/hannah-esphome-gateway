@@ -17,6 +17,8 @@ substitutions:
   pin_amp_bclk: GPIO16
   pin_amp_data: GPIO17
   pin_mute_button: GPIO9
+  pin_volume_up: GPIO10
+  pin_volume_down: GPIO11
   pin_ring: GPIO48
   ring_leds: "12"
 
@@ -28,12 +30,21 @@ esphome:
       - globals.set:
           id: booted
           value: "true"
+      - globals.set:
+          id: last_volume
+          value: !lambda return id(player).volume;
       - script.execute: ring_idle
 
 globals: # LEDs
   - id: booted
     type: bool
     initial_value: "false"
+  - id: showing_volume
+    type: bool
+    initial_value: "false"
+  - id: last_volume
+    type: float
+    initial_value: "0"
 
 esp32:
   board: esp32-s3-devkitc-1
@@ -95,6 +106,15 @@ media_player:
       format: WAV
     on_announcement:
       - script.execute: ring_speaking # LEDs
+    on_state: # LEDs: show a changed volume, from the keys or from Hannah
+      - if:
+          condition:
+            lambda: return id(booted) && id(player).volume != id(last_volume);
+          then:
+            - globals.set:
+                id: last_volume
+                value: !lambda return id(player).volume;
+            - script.execute: ring_volume
     on_idle:
       - script.execute: ring_idle # LEDs
 
@@ -150,6 +170,26 @@ binary_sensor:
       inverted: true
     on_press:
       - switch.toggle: mute
+  - platform: gpio
+    name: Volume Up
+    pin:
+      number: ${pin_volume_up}
+      mode: INPUT_PULLUP
+      inverted: true
+    on_press:
+      - script.execute:
+          id: volume_step
+          step: 10
+  - platform: gpio
+    name: Volume Down
+    pin:
+      number: ${pin_volume_down}
+      mode: INPUT_PULLUP
+      inverted: true
+    on_press:
+      - script.execute:
+          id: volume_step
+          step: -10
 
 switch:
   # If your board can cut the microphone's power, do that in the two actions as well
@@ -219,10 +259,65 @@ light:
               it[(center + d + leds) % leds] = Color(current_color.r * s / 255, current_color.g * s / 255,
                                                      current_color.b * s / 255);
             }
+      - addressable_lambda: # the volume as a bar, in Hannah's percent (see the script volume_step)
+          name: Volume
+          update_interval: 20ms
+          lambda: |-
+            const float volume = id(player).volume;
+            const float percent = volume <= 0.0f ? 0.0f : 100.0f * powf(10.0f, (volume - 1.0f) * 2.45f);
+            const int lit = static_cast<int>((percent * it.size() + 50.0f) / 100.0f);
+            it.all() = Color::BLACK;
+            for (int i = 0; i < lit && i < it.size(); i++) {
+              it[i] = current_color;
+            }
 
 # The colours of a Hannah satellite
 # ESPHome scales red/green/blue up to full, only color_brightness dims them
 script:
+  # 10 % per key press, on the same curve as Hannah: ESPHome's volume is linear in dB (-49..0 dB)
+  - id: volume_step
+    parameters:
+      step: int
+    then:
+      - media_player.volume_set:
+          id: player
+          volume: !lambda |-
+            const float volume = id(player).volume;
+            float percent = volume <= 0.0f ? 0.0f : 100.0f * powf(10.0f, (volume - 1.0f) * 2.45f);
+            percent = clamp(roundf(percent) + step, 0.0f, 100.0f);
+            return percent <= 0.0f ? 0.0f : fmaxf(0.01f, 1.0f + log10f(percent / 100.0f) / 2.45f);
+      - script.execute: ring_volume # LEDs: also at the limit, where nothing changes
+  - id: ring_volume # white bar for 1.5 s, then back to what is going on
+    mode: restart
+    then:
+      - globals.set:
+          id: showing_volume
+          value: "true"
+      - light.turn_on:
+          id: ring
+          brightness: !lambda return id(led_brightness).state / 100.0f;
+          color_brightness: 24%
+          red: 100%
+          green: 100%
+          blue: 100%
+          effect: Volume
+      - delay: 1500ms
+      - globals.set:
+          id: showing_volume
+          value: "false"
+      - if:
+          condition:
+            media_player.is_announcing:
+          then:
+            - script.execute: ring_speaking
+          else:
+            - if:
+                condition:
+                  voice_assistant.is_running:
+                then:
+                  - script.execute: ring_listening
+                else:
+                  - script.execute: ring_idle
   - id: ring_listening # blue, breathing
     then:
       - light.turn_on:
@@ -270,7 +365,7 @@ script:
     then:
       - if: # not while booting, the ring is not ready then
           condition:
-            lambda: return id(booted);
+            lambda: return id(booted) && !id(showing_volume);
           then:
             - if:
                 condition:
