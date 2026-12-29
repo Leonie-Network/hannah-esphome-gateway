@@ -11,7 +11,7 @@ from aiohttp import encode_basic_auth
 from aiohttp.test_utils import TestClient, TestServer
 from aioesphomeapi import VoiceAssistantEventType as Event
 from aioesphomeapi import InvalidEncryptionKeyAPIError, VoiceAssistantFeature as Feature
-from aioesphomeapi import MediaPlayerEntityState, SwitchState
+from aioesphomeapi import MediaPlayerEntityState, NumberState, SwitchState
 
 from esphome_gateway import config
 from esphome_gateway.audio import (Endpoint, Endpointer, from_esphome_volume, levels, resample,
@@ -318,3 +318,25 @@ def test_webui_needs_the_password_adds_devices_and_hides_keys(tmp_path):
             assert not store.devices()
 
     asyncio.run(scenario())
+
+
+def test_led_entities_are_optional():
+    device, _, client = make_device()
+    device.set_led_brightness("50")
+    device.set_notifications("true")
+    client.number_command.assert_not_called()
+    client.switch_command.assert_not_called()
+
+
+def test_brightness_and_notifications_reach_the_device():
+    device, _, client = make_device()
+    device._mqtt = MagicMock()
+    device._brightness_key, device._notification_key = 3, 4
+    device.handle_state(NumberState(key=3, state=100.0))
+    device._mqtt.led_brightness_state.assert_not_called()
+    device.set_led_brightness("50")
+    device.handle_state(NumberState(key=3, state=50.0))
+    device.set_notifications("true")
+    client.number_command.assert_called_once_with(3, 50)
+    client.switch_command.assert_called_once_with(4, True)
+    device._mqtt.led_brightness_state.assert_called_once_with("aabb", 50)

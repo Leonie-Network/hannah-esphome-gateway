@@ -61,6 +61,10 @@ async def run(cfg: config_file.Config, store: DeviceStore, mdns: Mdns) -> None:
                 device.set_volume(payload)
             elif name == "mute/set":
                 device.set_mute(payload)
+            elif name == "led_brightness/set":
+                device.set_led_brightness(payload)
+            elif name == "notifications_pending":
+                device.set_notifications(payload)
 
     try:
         mqtt.start(command)
