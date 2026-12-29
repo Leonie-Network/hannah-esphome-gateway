@@ -509,3 +509,14 @@ def test_the_alarm_is_not_queued_behind_an_announcement():
         await speaking
 
     asyncio.run(scenario())
+
+
+def test_the_wake_word_model_is_served():
+    async def scenario():
+        async with TestClient(TestServer(MediaServer("", 0).app())) as client:
+            manifest = await (await client.get("/wakeword/hey_hannah.json")).json(content_type=None)
+            assert manifest["wake_word"] == "Hey Hannah"
+            model = await client.get(f"/wakeword/{manifest['model']}")
+            assert (await model.read())[4:8] == b"TFL3"
+
+    asyncio.run(scenario())

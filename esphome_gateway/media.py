@@ -1,9 +1,10 @@
-"""Serves spoken answers to the devices, which fetch them by URL."""
+"""Serves spoken answers to the devices, which fetch them by URL, and the wake word model."""
 from __future__ import annotations
 
 import secrets
 import socket
 from collections import OrderedDict
+from pathlib import Path
 
 from aiohttp import web
 
@@ -11,6 +12,8 @@ from .audio import to_wav
 
 # Only the latest answers are kept, a device fetches its URL right away
 _KEEP = 32
+# "Hey Hannah" for ESPHome's micro_wake_word; ESPHome downloads it while building the firmware
+_WAKEWORD = Path(__file__).parent / "wakeword"
 
 
 def local_address_towards(peer: str) -> str:
@@ -54,9 +57,14 @@ class MediaServer:
         self._fetched.add(request.match_info["name"])
         return web.Response(body=data, content_type="audio/wav")
 
-    async def start(self) -> None:
+    def app(self) -> web.Application:
         app = web.Application()
         app.router.add_get("/audio/{name}", self._handle)
+        app.router.add_static("/wakeword", _WAKEWORD)
+        return app
+
+    async def start(self) -> None:
+        app = self.app()
         self._runner = web.AppRunner(app)
         await self._runner.setup()
         await web.TCPSite(self._runner, port=self._port).start()
