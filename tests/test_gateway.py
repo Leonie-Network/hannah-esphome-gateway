@@ -520,3 +520,16 @@ def test_the_wake_word_model_is_served():
             assert (await model.read())[4:8] == b"TFL3"
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stored,expected", [(b"0000TFL3new", True), (b"broken file", False), (None, False)])
+def test_a_wake_word_model_on_the_asset_server_wins(stored, expected):
+    async def scenario():
+        assets = MagicMock()
+        assets.get = AsyncMock(return_value=stored, side_effect=None if stored else AssetError("none"))
+        async with TestClient(TestServer(MediaServer("", 0, assets).app())) as client:
+            served = await (await client.get("/wakeword/hey_hannah.tflite")).read()
+        assets.get.assert_awaited_once_with("wakeword")
+        assert (served == stored) is expected and served[4:8] == b"TFL3"
+
+    asyncio.run(scenario())

@@ -76,6 +76,8 @@ micro_wake_word:
 ```
 
 ESPHome downloads it while building, so the gateway has to run and be reachable from wherever you build.
+Like a satellite, the gateway prefers a model uploaded to the asset server as `wakeword` over the built-in
+one. After uploading a new one, build the device again.
 If it reacts too rarely or too often, change `probability_cutoff` (0.9) by setting it next to `model:`.
 
 ## Sounds
