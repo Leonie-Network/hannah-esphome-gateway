@@ -33,12 +33,26 @@ class MqttLink:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._on_command: Optional[CommandHandler] = None
 
+    @property
+    def connected(self) -> bool:
+        return bool(self._client and self._client.is_connected())
+
+    async def reconfigure(self, config: MqttConfig) -> None:
+        """Changes the broker while running."""
+        if config == self._config:
+            return
+        # Stopping waits for paho's thread, which may be busy connecting
+        await asyncio.to_thread(self.stop)
+        self._config = config
+        if self._on_command:
+            self.start(self._on_command)
+
     def start(self, on_command: CommandHandler) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._on_command = on_command
         if not self._config.host:
             log.info("No MQTT broker configured: no follow-up questions, volume or mute")
             return
-        self._loop = asyncio.get_running_loop()
-        self._on_command = on_command
         self._client = paho.Client(paho.CallbackAPIVersion.VERSION2, client_id=self._client_id)
         if self._config.username:
             self._client.username_pw_set(self._config.username, self._config.password)

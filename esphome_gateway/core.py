@@ -28,6 +28,16 @@ class CoreLink:
         self._online: dict[str, str] = {}  # device_id -> address
         self._chunks: dict[str, bytearray] = {}
         self._tasks: set[asyncio.Task] = set()
+        self._moved = asyncio.Event()
+        self.connected = False
+
+    async def set_address(self, address: str) -> None:
+        """Changes the Core while running."""
+        if address == self._address:
+            return
+        self._address = address
+        self.connected = False
+        self._moved.set()
 
     async def _stub(self):
         if self._stubs is None:
@@ -84,15 +94,39 @@ class CoreLink:
     async def run(self, on_play: PlayHandler) -> None:
         """Keeps the RegisterProxy stream open, reconnecting until cancelled."""
         while True:
+            self._moved.clear()
+            stream = asyncio.create_task(self._run_once(on_play))
+            moved = asyncio.create_task(self._moved.wait())
             try:
-                await self._run_once(on_play)
-                log.warning("Core closed the proxy stream")
-            except (grpc.aio.AioRpcError, RuntimeError) as exc:
-                log.warning("No connection to Core: %s", exc)
+                await asyncio.wait({stream, moved}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                stream.cancel()
+                moved.cancel()
+                await asyncio.gather(stream, moved, return_exceptions=True)
+                self.connected = False
+            error = None if stream.cancelled() else stream.exception()
+            if error is None:
+                if not self._moved.is_set():
+                    log.warning("Core closed the proxy stream")
+            elif isinstance(error, (grpc.aio.AioRpcError, RuntimeError)):
+                log.warning("No connection to Core: %s", error)
+            else:
+                raise error
             self._chunks.clear()
-            if self._stubs is not None:
+            if not self._moved.is_set():
+                try:
+                    await asyncio.wait_for(self._moved.wait(), _RECONNECT_S)
+                except asyncio.TimeoutError:
+                    pass
+            if self._moved.is_set():
+                await self._drop_channel()
+            elif self._stubs is not None:
                 self._stubs.reset()
-            await asyncio.sleep(_RECONNECT_S)
+
+    async def _drop_channel(self) -> None:
+        channel, self._channel, self._stubs = self._channel, None, None
+        if channel:
+            await channel.close()
 
     async def _run_once(self, on_play: PlayHandler) -> None:
         stub = await self._stub()
@@ -109,6 +143,7 @@ class CoreLink:
             kind = command.WhichOneof("command")
             if kind == "ack":
                 log.info("Connected to Hannah Core at %s", self._address)
+                self.connected = True
                 # A restarted Core has forgotten the satellites
                 for device_id, address in list(self._online.items()):
                     await self._notify_registered(device_id, address)

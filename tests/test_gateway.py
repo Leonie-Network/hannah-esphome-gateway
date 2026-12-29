@@ -21,7 +21,7 @@ from esphome_gateway.core import CoreLink
 from esphome_gateway.device import VoiceDevice, device_id_from_mac
 from esphome_gateway.media import MediaServer, local_address_towards
 from esphome_gateway.mqtt import MqttLink
-from esphome_gateway.store import AssetSettings, DeviceStore
+from esphome_gateway.store import DeviceStore, Settings
 from esphome_gateway.assets import AssetClient, AssetError
 from aiohttp import web
 from esphome_gateway.audio import to_wav
@@ -302,8 +302,8 @@ def test_webui_needs_the_password_adds_devices_and_hides_keys(tmp_path):
         manager.get.return_value, manager.all.return_value = None, []
         mdns = MagicMock()
         mdns.discovered = AsyncMock(return_value=[])
-        async with TestClient(TestServer(WebUi("secret", 0, store, manager, mdns, AssetSettings(str(tmp_path / "settings.json"), config.AssetsConfig()),
-                                             MagicMock()).app())) as client:
+        async with TestClient(TestServer(WebUi("secret", 0, store, manager, mdns, Settings(str(tmp_path / "settings.json")),
+                                             MagicMock(), MagicMock(), MagicMock()).app())) as client:
             login = encode_basic_auth("x", "secret")
             auth = {"Authorization": login}
             origin = {**auth, "Origin": f"http://{client.host}:{client.port}"}
@@ -366,7 +366,7 @@ def asset_server(requests, data=WAV):
 
 
 def asset_settings(tmp_path, **configured):
-    return AssetSettings(str(tmp_path / "settings.json"), config.AssetsConfig(**configured))
+    return Settings(str(tmp_path / "settings.json"), config.AssetsConfig(**configured))
 
 
 def test_a_sound_is_fetched_once_and_survives_a_server_outage(tmp_path):
@@ -404,13 +404,13 @@ def test_core_learns_whether_a_sound_was_played(tmp_path, data, ok):
 
 
 def test_configured_asset_values_win_over_the_webui(tmp_path):
-    asset_settings(tmp_path).save("http://ui", "from-ui")
+    asset_settings(tmp_path).save_assets("http://ui", "from-ui")
     assert (asset_settings(tmp_path).url, asset_settings(tmp_path).token) == ("http://ui", "from-ui")
     settings = asset_settings(tmp_path, token="from-env")
-    settings.save("http://other", "")
+    settings.save_assets("http://other", "")
     assert (settings.url, settings.token) == ("http://other", "from-env")
     assert asset_settings(tmp_path).token == "from-ui"
-    asset_settings(tmp_path).save("", "")
+    asset_settings(tmp_path).save_assets("", "")
     assert (asset_settings(tmp_path).url, asset_settings(tmp_path).token) == ("", "")
 
 
@@ -423,13 +423,14 @@ def test_webui_saves_the_asset_server_and_hides_the_token(tmp_path):
         manager.all.return_value = []
         mdns.discovered = AsyncMock(return_value=[])
         store = DeviceStore(str(tmp_path / "devices.json"), [])
-        async with TestClient(TestServer(WebUi("secret", 0, store, manager, mdns, settings, assets).app())) as client:
+        async with TestClient(TestServer(WebUi("secret", 0, store, manager, mdns, settings, assets,
+                                             MagicMock(), MagicMock()).app())) as client:
             auth = {"Authorization": encode_basic_auth("x", "secret")}
             origin = {**auth, "Origin": f"http://{client.host}:{client.port}"}
-            bad = await client.post("/assets", data={"url": "assets", "token": ""}, headers=origin)
+            bad = await client.post("/settings/assets", data={"url": "assets", "token": ""}, headers=origin)
             assert "http://" in await bad.text() and not settings.url
             form = {"url": "http://assets:8080/", "token": "very-secret"}
-            page = await (await client.post("/assets", data=form, headers=origin)).text()
+            page = await (await client.post("/settings/assets", data=form, headers=origin)).text()
             assert "http://assets:8080" in page and "very-secret" not in page
             assert (settings.url, settings.token) == ("http://assets:8080", "very-secret")
             assets.check.assert_awaited_once()
@@ -533,3 +534,63 @@ def test_a_wake_word_model_on_the_asset_server_wins(stored, expected):
         assert (served == stored) is expected and served[4:8] == b"TFL3"
 
     asyncio.run(scenario())
+
+
+def test_mqtt_and_core_address_from_the_webui(tmp_path):
+    def stored(**configured):
+        return Settings(str(tmp_path / "settings.json"), **configured)
+
+    assert (stored().core_address, stored().mqtt.host, stored().mqtt.port) == ("127.0.0.1:50051", "", 1883)
+    stored().save_mqtt("broker", 1884, "u", "secret")
+    stored().save_core_address("core:50051")
+    assert stored().mqtt == config.MqttConfig("broker", 1884, "u", "secret")
+    assert stored().core_address == "core:50051"
+    fixed = stored(mqtt=config.MqttConfig(host="env"), core_address="env:1")
+    assert (fixed.mqtt.host, fixed.mqtt.password, fixed.core_address) == ("env", "secret", "env:1")
+    assert stored(mqtt=config.MqttConfig(host="env")).mqtt.port == 1883
+    stored().save_mqtt("broker", 0, "", "")
+    assert stored().mqtt.password == ""
+
+
+def test_webui_applies_the_connections_at_once(tmp_path):
+    async def scenario():
+        settings = Settings(str(tmp_path / "settings.json"))
+        core, mqtt = MagicMock(connected=True), MagicMock(connected=True)
+        core.set_address, mqtt.reconfigure = AsyncMock(), AsyncMock()
+        app = WebUi("secret", 0, DeviceStore(str(tmp_path / "devices.json"), []), MagicMock(), MagicMock(),
+                    settings, MagicMock(), core, mqtt).app()
+        async with TestClient(TestServer(app)) as client:
+            auth = {"Authorization": encode_basic_auth("x", "secret")}
+            origin = {**auth, "Origin": f"http://{client.host}:{client.port}"}
+            bad = await client.post("/settings/core", data={"address": "core"}, headers=origin)
+            assert "host:port" in await bad.text()
+            core.set_address.assert_not_awaited()
+            await client.post("/settings/core", data={"address": "core:50051"}, headers=origin)
+            core.set_address.assert_awaited_once_with("core:50051")
+            form = {"host": "broker", "port": "", "username": "u", "password": "very-secret"}
+            page = await (await client.post("/settings/mqtt", data=form, headers=origin)).text()
+            assert "broker" in page and "very-secret" not in page
+            mqtt.reconfigure.assert_awaited_once_with(config.MqttConfig("broker", 1883, "u", "very-secret"))
+
+    asyncio.run(scenario())
+
+
+def test_a_new_core_address_restarts_the_stream():
+    async def scenario():
+        link = CoreLink("old:1", "gw")
+        seen = []
+
+        async def run_once(on_play):
+            seen.append(link._address)
+            await asyncio.Event().wait()
+
+        link._run_once = run_once
+        task = asyncio.create_task(link.run(AsyncMock()))
+        await asyncio.sleep(0.05)
+        await link.set_address("new:2")
+        await asyncio.sleep(0.05)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return seen
+
+    assert asyncio.run(scenario()) == ["old:1", "new:2"]

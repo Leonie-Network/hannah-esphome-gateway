@@ -6,9 +6,11 @@ import logging
 import os
 from dataclasses import asdict
 
-from .config import AssetsConfig, DeviceConfig
+from .config import AssetsConfig, DeviceConfig, MqttConfig
 
 log = logging.getLogger(__name__)
+
+DEFAULT_CORE_ADDRESS = "127.0.0.1:50051"
 
 
 class DeviceStore:
@@ -54,33 +56,69 @@ def _write_private(path: str, data) -> None:
     os.replace(temporary, path)
 
 
-class AssetSettings:
-    """Where the asset server is. A value from the config or environment wins over the WebUI."""
+class Settings:
+    """What the WebUI can set. A value from the config or environment wins over it."""
 
-    def __init__(self, path: str, configured: AssetsConfig):
+    def __init__(self, path: str, assets: AssetsConfig | None = None, mqtt: MqttConfig | None = None,
+                 core_address: str = ""):
         self._path = path
-        self.configured = configured
-        self._stored = AssetsConfig()
+        self.configured_assets = assets or AssetsConfig()
+        self.configured_mqtt = mqtt or MqttConfig()
+        self.configured_core_address = core_address
+        self._assets = AssetsConfig()
+        self._mqtt = MqttConfig()
+        self._core_address = ""
         try:
             with open(path, encoding="utf-8") as handle:
-                self._stored = AssetsConfig(**json.load(handle)["assets"])
+                stored = json.load(handle)
+            self._assets = AssetsConfig(**stored.get("assets", {}))
+            self._mqtt = MqttConfig(**stored.get("mqtt", {}))
+            self._core_address = str(stored.get("core_address", ""))
         except FileNotFoundError:
             pass
-        except (OSError, ValueError, TypeError, KeyError) as exc:
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
             log.error("Cannot read %s: %s", path, exc)
 
     @property
     def url(self) -> str:
-        return (self.configured.url or self._stored.url).rstrip("/")
+        return (self.configured_assets.url or self._assets.url).rstrip("/")
 
     @property
     def token(self) -> str:
-        return self.configured.token or self._stored.token
+        return self.configured_assets.token or self._assets.token
 
-    def save(self, url: str, token: str) -> None:
+    @property
+    def mqtt(self) -> MqttConfig:
+        configured, stored = self.configured_mqtt, self._mqtt
+        # A broker from the config brings its port along
+        port = configured.port or (0 if configured.host else stored.port) or 1883
+        return MqttConfig(configured.host or stored.host, port,
+                          configured.username or stored.username, configured.password or stored.password)
+
+    @property
+    def core_address(self) -> str:
+        return self.configured_core_address or self._core_address or DEFAULT_CORE_ADDRESS
+
+    def save_assets(self, url: str, token: str) -> None:
         """An empty token keeps the stored one; without any URL the token is dropped."""
-        stored = AssetsConfig(url, token or self._stored.token)
-        if not url and not self.configured.url:
-            stored = AssetsConfig()
-        _write_private(self._path, {"assets": asdict(stored)})
-        self._stored = stored
+        assets = AssetsConfig(url, token or self._assets.token)
+        if not url and not self.configured_assets.url:
+            assets = AssetsConfig()
+        self._write(assets, self._mqtt, self._core_address)
+
+    def save_mqtt(self, host: str, port: int, username: str, password: str) -> None:
+        """An empty password keeps the stored one; without a user name or broker it is dropped."""
+        mqtt = MqttConfig(host, port, username, password or self._mqtt.password)
+        if not username and not self.configured_mqtt.username:
+            mqtt.password = ""
+        if not host and not self.configured_mqtt.host:
+            mqtt = MqttConfig()
+        self._write(self._assets, mqtt, self._core_address)
+
+    def save_core_address(self, address: str) -> None:
+        self._write(self._assets, self._mqtt, address)
+
+    def _write(self, assets: AssetsConfig, mqtt: MqttConfig, core_address: str) -> None:
+        """Raises OSError if the file cannot be written; nothing changes then."""
+        _write_private(self._path, {"assets": asdict(assets), "mqtt": asdict(mqtt), "core_address": core_address})
+        self._assets, self._mqtt, self._core_address = assets, mqtt, core_address

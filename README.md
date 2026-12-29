@@ -47,7 +47,7 @@ After the first start, assign each device a room in Hannah, as for any other sat
 
 ## MQTT
 
-With an `mqtt` block pointing at the broker Hannah uses, Hannah can ask a question and the device
+With the broker Hannah uses (entered in the WebUI, or an `mqtt` block), Hannah can ask a question and the device
 listens for the answer without a new wake word, and volume and mute can be set from Hannah. The device
 needs a `media_player` for follow-ups and volume. Mute uses a switch with "mute" in its name if the
 device has one; in any case the gateway ignores a muted device. Each value
@@ -59,6 +59,12 @@ can also be set by environment variable, which wins over the file: `HANNAH_GATEW
 With a `web.password` the gateway serves a page on port 8099: the devices and their state, the ESPHome
 devices it finds in the network (mDNS), and a form to add one by address. Log in with any user name and
 that password. The page uses plain HTTP, so keep it inside your network.
+
+The settings tab takes the address of Hannah Core, the MQTT broker and the asset server. Changes apply
+at once. What is set in `config.yaml` or the environment is only shown there, so leave out what you want to
+enter in the WebUI. The address of Core can also be set with `HANNAH_GATEWAY_HANNAH__ADDRESS`. Values
+entered in the WebUI are stored in `settings.json` next to `devices.json`, passwords and tokens included;
+those are never shown again.
 
 Devices added there are stored in `devices.json` next to the config file, keys included; keys are never
 shown again. Devices from `config.yaml` can get a new key in the WebUI, but are removed only in the file.
