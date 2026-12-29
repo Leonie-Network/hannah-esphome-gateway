@@ -9,9 +9,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aioesphomeapi import VoiceAssistantEventType as Event
 from aioesphomeapi import InvalidEncryptionKeyAPIError, VoiceAssistantFeature as Feature
+from aioesphomeapi import MediaPlayerEntityState, SwitchState
 
 from esphome_gateway import config
-from esphome_gateway.audio import Endpoint, Endpointer, levels, resample
+from esphome_gateway.audio import (Endpoint, Endpointer, from_esphome_volume, levels, resample,
+                                   to_esphome_volume)
 from esphome_gateway.core import CoreLink
 from esphome_gateway.device import VoiceDevice, device_id_from_mac
 from esphome_gateway.media import MediaServer, local_address_towards
@@ -195,13 +197,13 @@ def test_only_a_fresh_listen_for_a_known_device_counts(retain, topic, expected):
     async def scenario():
         heard = []
 
-        async def on_listen(device_id):
+        async def on_command(device_id, command, payload):
             heard.append(device_id)
 
         link = MqttLink(config.MqttConfig(), "gw")
-        link._loop, link._on_listen = asyncio.get_running_loop(), on_listen
+        link._loop, link._on_command = asyncio.get_running_loop(), on_command
         link.watch("aabb")
-        link._message(None, None, SimpleNamespace(topic=topic, retain=retain))
+        link._message(None, None, SimpleNamespace(topic=topic, retain=retain, payload=b""))
         await asyncio.sleep(0.01)
         return heard
 
@@ -225,3 +227,40 @@ def test_listen_opens_the_microphone_without_reporting_a_playback():
         device._mqtt.playback_done.assert_called_once_with("aabb")
 
     asyncio.run(scenario())
+
+
+def test_volume_and_mute_reach_the_device():
+    async def scenario():
+        device, core, client = make_device()
+        device._mqtt = MagicMock()
+        device._media_key, device._mute_key = 1, 2
+        device.set_volume("40")
+        device.set_volume("loud")
+        device.set_mute("true")
+        await device.handle_start("c", 0, None, "hey")
+        await device.handle_audio(b"\x00\x00" * 160)
+        return device, core, client
+
+    device, core, client = asyncio.run(scenario())
+    client.media_player_command.assert_called_once_with(1, volume=to_esphome_volume(40))
+    client.switch_command.assert_called_once_with(2, True)
+    device._mqtt.mute_state.assert_called_once_with("aabb", True)
+    core.submit_audio.assert_not_called()
+
+
+def test_states_are_reported_but_not_the_first_switch_state():
+    device, _, _ = make_device()
+    device._mqtt = MagicMock()
+    device._media_key, device._mute_key = 1, 2
+    device.handle_state(SwitchState(key=2, state=False))
+    device._mqtt.mute_state.assert_not_called()
+    device.handle_state(SwitchState(key=2, state=True))
+    device._mqtt.mute_state.assert_called_once_with("aabb", True)
+    device.handle_state(MediaPlayerEntityState(key=1, volume=to_esphome_volume(60)))
+    device._mqtt.volume_state.assert_called_once_with("aabb", 60)
+
+
+def test_volume_keeps_hannahs_loudness_curve():
+    assert (to_esphome_volume(0), to_esphome_volume(100)) == (0.0, 1.0)
+    assert to_esphome_volume(40) == pytest.approx(0.838, abs=0.001)  # -8 dB
+    assert all(from_esphome_volume(to_esphome_volume(p)) == p for p in range(101))
