@@ -11,15 +11,17 @@ from hannah_grpc import identity
 from esphome_gateway import __version__, config as config_file
 from esphome_gateway.core import CoreLink
 from esphome_gateway.device import VoiceDevice
+from esphome_gateway.mdns import Mdns
 from esphome_gateway.media import MediaServer
 
 log = logging.getLogger("esphome_gateway")
 
 
-async def probe(cfg: config_file.Config) -> None:
+async def probe(cfg: config_file.Config, mdns: Mdns) -> None:
     """Connects to every configured device and prints what it can do. Needs no Hannah Core."""
     for device in cfg.devices:
-        client = APIClient(device.host, device.port, "", noise_psk=device.encryption_key or None)
+        client = APIClient(device.host, device.port, "", noise_psk=device.encryption_key or None,
+                           zeroconf_instance=mdns.zeroconf)
         try:
             await client.connect(login=True)
             info = await client.device_info()
@@ -32,12 +34,13 @@ async def probe(cfg: config_file.Config) -> None:
             await client.disconnect()
 
 
-async def run(cfg: config_file.Config) -> None:
+async def run(cfg: config_file.Config, mdns: Mdns) -> None:
     identity.set_identity("esphome-gateway", version=__version__)
     core = CoreLink(cfg.hannah_address, cfg.gateway_id)
     media = MediaServer(cfg.advertise_host, cfg.listen_port)
     await media.start()
-    devices = [VoiceDevice(device, cfg.speech, core, media) for device in cfg.devices]
+    devices = [VoiceDevice(device, cfg.speech, core, media, zeroconf=mdns.zeroconf)
+               for device in cfg.devices]
 
     async def play(device_id: str, pcm: bytes, sample_rate: int) -> None:
         for device in devices:
@@ -55,6 +58,15 @@ async def run(cfg: config_file.Config) -> None:
         await media.stop()
 
 
+async def start(cfg: config_file.Config, only_probe: bool) -> None:
+    mdns = Mdns()
+    await mdns.start()
+    try:
+        await (probe(cfg, mdns) if only_probe else run(cfg, mdns))
+    finally:
+        await mdns.stop()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="config.yaml")
@@ -65,7 +77,7 @@ def main() -> None:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = config_file.load(args.config)
     try:
-        asyncio.run(probe(cfg) if args.probe else run(cfg))
+        asyncio.run(start(cfg, args.probe))
     except KeyboardInterrupt:
         pass
 

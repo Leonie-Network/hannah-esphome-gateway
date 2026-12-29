@@ -28,14 +28,15 @@ def device_id_from_mac(mac: str) -> str:
 
 class VoiceDevice:
     def __init__(self, config: DeviceConfig, speech: SpeechConfig, core: CoreLink, media: MediaServer,
-                 client: APIClient | None = None):
+                 client: APIClient | None = None, zeroconf=None):
         self._config = config
         self._speech = speech
         self._core = core
         self._media = media
+        self._zeroconf = zeroconf
         self.client = client or APIClient(
             config.host, config.port, "", noise_psk=config.encryption_key or None,
-            client_info=f"hannah-esphome-gateway {__version__}")
+            client_info=f"hannah-esphome-gateway {__version__}", zeroconf_instance=zeroconf)
         self.device_id = ""
         self.features = 0
         self._endpointer: Endpointer | None = None
@@ -46,7 +47,8 @@ class VoiceDevice:
 
     async def start(self) -> None:
         self._reconnect = ReconnectLogic(
-            client=self.client, on_connect=self.on_connect, on_disconnect=self.on_disconnect)
+            client=self.client, on_connect=self.on_connect, on_disconnect=self.on_disconnect,
+            zeroconf_instance=self._zeroconf)
         await self._reconnect.start()
 
     async def stop(self) -> None:
