@@ -204,10 +204,19 @@ light:
           update_interval: 1s
           min_brightness: 25%
           max_brightness: 100%
-      - addressable_scan:
+      - addressable_lambda: # a short arc going round, one turn in 1.6 s
           name: Spin
-          move_interval: 60ms
-          scan_width: 3
+          update_interval: 20ms
+          lambda: |-
+            const int leds = it.size();
+            const int center = (millis() % 1600) * leds / 1600;
+            const uint8_t scale[] = {255, 128, 43};
+            it.all() = Color::BLACK;
+            for (int d = -2; d <= 2; d++) {
+              const uint8_t s = scale[d < 0 ? -d : d];
+              it[(center + d + leds) % leds] = Color(current_color.r * s / 255, current_color.g * s / 255,
+                                                     current_color.b * s / 255);
+            }
 
 # The colours of a Hannah satellite
 script:
