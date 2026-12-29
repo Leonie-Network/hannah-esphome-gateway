@@ -1,4 +1,4 @@
-"""MQTT connection to Hannah: Core asks for the microphone, the gateway reports ended playbacks."""
+"""MQTT connection to Hannah, with the same topics a Hannah satellite uses."""
 from __future__ import annotations
 
 import asyncio
@@ -13,8 +13,10 @@ log = logging.getLogger(__name__)
 
 _PREFIX = "hannah/satellite/"
 
-# called with the device_id whose microphone Core wants open
-ListenHandler = Callable[[str], Awaitable[None]]
+_COMMANDS = ("listen", "volume/set", "mute/set")
+
+# (device_id, command, payload)
+CommandHandler = Callable[[str, str, str], Awaitable[None]]
 
 
 class MqttLink:
@@ -27,14 +29,14 @@ class MqttLink:
         self._devices: set[str] = set()
         self._tasks: set[asyncio.Task] = set()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
-        self._on_listen: Optional[ListenHandler] = None
+        self._on_command: Optional[CommandHandler] = None
 
-    def start(self, on_listen: ListenHandler) -> None:
+    def start(self, on_command: CommandHandler) -> None:
         if not self._config.host:
-            log.info("No MQTT broker configured: no follow-up questions")
+            log.info("No MQTT broker configured: no follow-up questions, volume or mute")
             return
         self._loop = asyncio.get_running_loop()
-        self._on_listen = on_listen
+        self._on_command = on_command
         self._client = paho.Client(paho.CallbackAPIVersion.VERSION2, client_id=self._client_id)
         if self._config.username:
             self._client.username_pw_set(self._config.username, self._config.password)
@@ -54,16 +56,28 @@ class MqttLink:
     def watch(self, device_id: str) -> None:
         self._devices.add(device_id)
         if self._client:
-            self._client.subscribe(f"{_PREFIX}{device_id}/listen", qos=1)
+            self._subscribe(self._client, device_id)
 
     def unwatch(self, device_id: str) -> None:
         self._devices.discard(device_id)
         if self._client:
-            self._client.unsubscribe(f"{_PREFIX}{device_id}/listen")
+            self._client.unsubscribe([f"{_PREFIX}{device_id}/{command}" for command in _COMMANDS])
 
     def playback_done(self, device_id: str) -> None:
+        self._publish(device_id, "playback_done", "")
+
+    def volume_state(self, device_id: str, percent: int) -> None:
+        self._publish(device_id, "volume/state", str(percent), retain=True)
+
+    def mute_state(self, device_id: str, muted: bool) -> None:
+        self._publish(device_id, "mute/state", "true" if muted else "false", retain=True)
+
+    def _publish(self, device_id: str, topic: str, payload: str, retain: bool = False) -> None:
         if self._client and self._client.is_connected():
-            self._client.publish(f"{_PREFIX}{device_id}/playback_done", "", qos=1)
+            self._client.publish(f"{_PREFIX}{device_id}/{topic}", payload, qos=1, retain=retain)
+
+    def _subscribe(self, client, device_id: str) -> None:
+        client.subscribe([(f"{_PREFIX}{device_id}/{command}", 1) for command in _COMMANDS])
 
     # ── paho thread ──────────────────────────────────────────────────────
 
@@ -73,21 +87,24 @@ class MqttLink:
             return
         log.info("Connected to the MQTT broker %s", self._config.host)
         for device_id in list(self._devices):
-            client.subscribe(f"{_PREFIX}{device_id}/listen", qos=1)
+            self._subscribe(client, device_id)
 
     def _disconnected(self, client, userdata, flags, reason_code, properties) -> None:
         if reason_code.is_failure:
             log.warning("Lost the MQTT broker: %s", reason_code)
 
     def _message(self, client, userdata, message) -> None:
-        # Core never retains `listen`; a retained one is stale and would open the microphone
-        if message.retain:
+        parts = message.topic.split("/", 3)
+        if len(parts) != 4 or parts[2] not in self._devices or parts[3] not in _COMMANDS:
             return
-        parts = message.topic.split("/")
-        if len(parts) == 4 and parts[3] == "listen" and parts[2] in self._devices:
-            self._loop.call_soon_threadsafe(self._spawn, parts[2])
+        # Core never retains `listen`; a retained one is stale and would open the microphone.
+        # `mute/set` is retained on purpose.
+        if parts[3] == "listen" and message.retain:
+            return
+        payload = message.payload.decode(errors="replace").strip()
+        self._loop.call_soon_threadsafe(self._spawn, parts[2], parts[3], payload)
 
-    def _spawn(self, device_id: str) -> None:
-        task = self._loop.create_task(self._on_listen(device_id))
+    def _spawn(self, device_id: str, command: str, payload: str) -> None:
+        task = self._loop.create_task(self._on_command(device_id, command, payload))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)

@@ -47,7 +47,9 @@ After the first start, assign each device a room in Hannah, as for any other sat
 ## MQTT
 
 With an `mqtt` block pointing at the broker Hannah uses, Hannah can ask a question and the device
-listens for the answer without a new wake word. The device needs a `media_player` for that. Each value
+listens for the answer without a new wake word, and volume and mute can be set from Hannah. The device
+needs a `media_player` for follow-ups and volume. Mute uses a switch with "mute" in its name if the
+device has one; in any case the gateway ignores a muted device. Each value
 can also be set by environment variable, which wins over the file: `HANNAH_GATEWAY_MQTT__HOST`,
 `HANNAH_GATEWAY_MQTT__PORT`, `HANNAH_GATEWAY_MQTT__USERNAME`, `HANNAH_GATEWAY_MQTT__PASSWORD`.
 
@@ -57,7 +59,8 @@ can also be set by environment variable, which wins over the file: `HANNAH_GATEW
 |---|---|
 | Wake word or button, spoken command, spoken answer | implemented |
 | Announcements and notifications | implemented |
-| Volume, mute, do-not-disturb | not yet |
+| Volume and mute | implemented, needs MQTT |
+| Do-not-disturb | handled by Hannah Core |
 | Follow-up questions without a new wake word | implemented, needs MQTT and a `media_player` |
 | Device discovery (mDNS) | not yet, list the devices in the config |
 | Timers, LED states, "Hey Hannah" wake word | not yet |

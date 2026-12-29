@@ -49,13 +49,19 @@ async def run(cfg: config_file.Config, mdns: Mdns) -> None:
             if device.device_id == device_id:
                 await device.play(pcm, sample_rate)
 
-    async def listen(device_id: str) -> None:
+    async def command(device_id: str, name: str, payload: str) -> None:
         for device in devices:
-            if device.device_id == device_id:
+            if device.device_id != device_id:
+                continue
+            if name == "listen":
                 await device.listen()
+            elif name == "volume/set":
+                device.set_volume(payload)
+            elif name == "mute/set":
+                device.set_mute(payload)
 
     try:
-        mqtt.start(listen)
+        mqtt.start(command)
         for device in devices:
             await device.start()
         await core.run(play)

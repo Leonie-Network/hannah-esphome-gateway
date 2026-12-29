@@ -10,6 +10,7 @@ from aioesphomeapi import (APIClient, APIConnectionError, InvalidEncryptionKeyAP
                            ReconnectLogic, RequiresEncryptionAPIError, ResolveAPIError)
 from aioesphomeapi import VoiceAssistantEventType as Event
 from aioesphomeapi import VoiceAssistantFeature as Feature
+from aioesphomeapi import MediaPlayerEntityState, MediaPlayerInfo, SwitchInfo, SwitchState
 
 from . import __version__
 from .audio import SAMPLE_RATE, Endpoint, Endpointer, levels, resample
@@ -58,6 +59,11 @@ class VoiceDevice:
         self._media = media
         self._mqtt = mqtt
         self._opening_mic = False
+        self._media_key: int | None = None
+        self._mute_key: int | None = None
+        self._volume: int | None = None
+        self._muted = False
+        self._switch_on: bool | None = None
         self._zeroconf = zeroconf
         self.client = client or APIClient(
             config.host, config.port, "", noise_psk=config.encryption_key or None,
@@ -111,6 +117,7 @@ class VoiceDevice:
             handle_announcement_finished=self.handle_announcement_finished,
         )
         log.info("%s connected: %s, ESPHome %s", info.name, self.device_id, info.esphome_version)
+        await self._find_controls()
         if self._mqtt:
             self._mqtt.watch(self.device_id)
         await self._core.satellite_online(self.device_id, self._config.host)
@@ -124,10 +131,71 @@ class VoiceDevice:
                 self._mqtt.unwatch(self.device_id)
             await self._core.satellite_gone(self.device_id)
 
+    # ── Volume and mute ──────────────────────────────────────────────────
+
+    async def _find_controls(self) -> None:
+        """The media player for the volume, a mute switch for the microphone if there is one."""
+        self._media_key = self._mute_key = self._volume = self._switch_on = None
+        try:
+            entities, _ = await self.client.list_entities_services()
+        except APIConnectionError as exc:
+            log.warning("%s: no entity list: %s", self.device_id, exc)
+            return
+        for entity in entities:
+            if isinstance(entity, MediaPlayerInfo) and self._media_key is None:
+                self._media_key = entity.key
+            elif isinstance(entity, SwitchInfo) and "mute" in f"{entity.object_id} {entity.name}".lower():
+                self._mute_key = entity.key
+        self.client.subscribe_states(self.handle_state)
+
+    def handle_state(self, state) -> None:
+        if isinstance(state, MediaPlayerEntityState) and state.key == self._media_key:
+            percent = round(state.volume * 100)
+            if percent != self._volume:
+                self._volume = percent
+                if self._mqtt:
+                    self._mqtt.volume_state(self.device_id, percent)
+        elif isinstance(state, SwitchState) and state.key == self._mute_key:
+            # The first state is not a change: what Core asked for must not be overwritten by it
+            changed = self._switch_on is not None and state.state != self._switch_on
+            self._switch_on = state.state
+            if changed:
+                self._muted = state.state
+                if self._mqtt:
+                    self._mqtt.mute_state(self.device_id, state.state)
+
+    def set_volume(self, payload: str) -> None:
+        try:
+            percent = max(0, min(100, int(payload)))
+        except ValueError:
+            log.warning("%s: invalid volume %r", self.device_id, payload)
+            return
+        if self._media_key is None:
+            log.warning("%s: no media_player, cannot set the volume", self.device_id)
+            return
+        log.info("%s: volume %d %%", self.device_id, percent)
+        self.client.media_player_command(self._media_key, volume=percent / 100)
+
+    def set_mute(self, payload: str) -> None:
+        self._muted = payload.lower() in ("true", "1")
+        log.info("%s: %s", self.device_id, "muted" if self._muted else "unmuted")
+        if self._muted:
+            self._cancel_turn()
+        if self._mute_key is not None:
+            self._switch_on = self._muted
+            self.client.switch_command(self._mute_key, self._muted)
+        if self._mqtt:
+            self._mqtt.mute_state(self.device_id, self._muted)
+
     # ── Voice pipeline ───────────────────────────────────────────────────
 
     async def handle_start(self, conversation_id, flags, audio_settings, wake_word_phrase) -> int:
         self._cancel_turn()
+        if self._muted:
+            log.info("%s: muted, ignoring %s", self.device_id, wake_word_phrase or "the button")
+            self.client.send_voice_assistant_event(Event.VOICE_ASSISTANT_RUN_START, None)
+            self.client.send_voice_assistant_event(Event.VOICE_ASSISTANT_RUN_END, None)
+            return 0
         vad = webrtcvad.Vad(self._speech.vad_aggressiveness)
         self._endpointer = Endpointer(
             vad.is_speech, self._speech.silence_ms, self._speech.no_speech_s, self._speech.max_s)
@@ -271,6 +339,8 @@ class VoiceDevice:
 
     async def listen(self) -> None:
         """Core asked a question: open the microphone without a wake word."""
+        if self._muted:
+            return
         needed = Feature.ANNOUNCE | Feature.START_CONVERSATION
         if self.features & needed != needed:
             log.warning("%s: this device cannot open its microphone on request (needs a media_player "
