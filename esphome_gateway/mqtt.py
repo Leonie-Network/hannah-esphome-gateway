@@ -13,7 +13,7 @@ log = logging.getLogger(__name__)
 
 _PREFIX = "hannah/satellite/"
 
-_COMMANDS = ("listen", "volume/set", "mute/set")
+_COMMANDS = ("listen", "volume/set", "mute/set", "led_brightness/set", "notifications_pending")
 
 # (device_id, command, payload)
 CommandHandler = Callable[[str, str, str], Awaitable[None]]
@@ -71,6 +71,9 @@ class MqttLink:
 
     def mute_state(self, device_id: str, muted: bool) -> None:
         self._publish(device_id, "mute/state", "true" if muted else "false", retain=True)
+
+    def led_brightness_state(self, device_id: str, percent: int) -> None:
+        self._publish(device_id, "led_brightness/state", str(percent), retain=True)
 
     def _publish(self, device_id: str, topic: str, payload: str, retain: bool = False) -> None:
         if self._client and self._client.is_connected():

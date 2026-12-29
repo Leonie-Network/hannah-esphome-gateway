@@ -65,6 +65,14 @@ shown again. Devices from `config.yaml` can get a new key in the WebUI, but are 
 `devices:` may be left out entirely. Password and port can also be set with `HANNAH_GATEWAY_WEB__PASSWORD`
 and `HANNAH_GATEWAY_WEB__PORT`.
 
+## LEDs and the example config
+
+[esphome/example.yaml](esphome/example.yaml) is a neutral starting point for a device of your own, with
+the ring colours of a Hannah satellite. The states while talking (listening, thinking, speaking, error,
+muted) are pure ESPHome. From Hannah the gateway passes on unread messages (a switch with
+"notification" in its name) and the ring brightness (a number with "brightness" in its name). All of
+this is optional, a device without LEDs works just as well.
+
 ## What works
 
 | | |
@@ -75,7 +83,8 @@ and `HANNAH_GATEWAY_WEB__PORT`.
 | Do-not-disturb | handled by Hannah Core |
 | Follow-up questions without a new wake word | implemented, needs MQTT and a `media_player` |
 | Device discovery (mDNS) and WebUI | implemented |
-| Timers, LED states, "Hey Hannah" wake word | not yet |
+| LED states | see the example config |
+| Timers, "Hey Hannah" wake word | not yet |
 
 Without MQTT the gateway cannot report the end of a playback: Hannah then waits for a safety timeout
 after an announcement, and may skip a second one that follows right away.

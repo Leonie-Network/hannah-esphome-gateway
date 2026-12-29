@@ -10,7 +10,8 @@ from aioesphomeapi import (APIClient, APIConnectionError, InvalidEncryptionKeyAP
                            ReconnectLogic, RequiresEncryptionAPIError, ResolveAPIError)
 from aioesphomeapi import VoiceAssistantEventType as Event
 from aioesphomeapi import VoiceAssistantFeature as Feature
-from aioesphomeapi import MediaPlayerEntityState, MediaPlayerInfo, SwitchInfo, SwitchState
+from aioesphomeapi import (MediaPlayerEntityState, MediaPlayerInfo, NumberInfo, NumberState,
+                           SwitchInfo, SwitchState)
 
 from . import __version__
 from .audio import (SAMPLE_RATE, Endpoint, Endpointer, from_esphome_volume, levels, resample,
@@ -65,6 +66,9 @@ class VoiceDevice:
         self._volume: int | None = None
         self._muted = False
         self._switch_on: bool | None = None
+        self._brightness_key: int | None = None
+        self._notification_key: int | None = None
+        self._brightness: int | None = None
         self._zeroconf = zeroconf
         self.client = client or APIClient(
             config.host, config.port, "", noise_psk=config.encryption_key or None,
@@ -139,21 +143,27 @@ class VoiceDevice:
                 self._mqtt.unwatch(self.device_id)
             await self._core.satellite_gone(self.device_id)
 
-    # ── Volume and mute ──────────────────────────────────────────────────
+    # ── Volume, mute and LEDs ────────────────────────────────────────────
 
     async def _find_controls(self) -> None:
-        """The media player for the volume, a mute switch for the microphone if there is one."""
+        """The entities Hannah can use, found by type and name. All of them are optional."""
         self._media_key = self._mute_key = self._volume = self._switch_on = None
+        self._brightness_key = self._notification_key = self._brightness = None
         try:
             entities, _ = await self.client.list_entities_services()
         except APIConnectionError as exc:
             log.warning("%s: no entity list: %s", self.device_id, exc)
             return
         for entity in entities:
+            name = f"{getattr(entity, 'object_id', '')} {entity.name}".lower()
             if isinstance(entity, MediaPlayerInfo) and self._media_key is None:
                 self._media_key = entity.key
-            elif isinstance(entity, SwitchInfo) and "mute" in f"{entity.object_id} {entity.name}".lower():
+            elif isinstance(entity, SwitchInfo) and "mute" in name:
                 self._mute_key = entity.key
+            elif isinstance(entity, SwitchInfo) and "notification" in name:
+                self._notification_key = entity.key
+            elif isinstance(entity, NumberInfo) and "brightness" in name:
+                self._brightness_key = entity.key
         self.client.subscribe_states(self.handle_state)
 
     def handle_state(self, state) -> None:
@@ -163,6 +173,12 @@ class VoiceDevice:
                 self._volume = percent
                 if self._mqtt:
                     self._mqtt.volume_state(self.device_id, percent)
+        elif isinstance(state, NumberState) and state.key == self._brightness_key:
+            percent = round(state.state)
+            # Like the switch: the first state is what the device had, not a change
+            if self._brightness is not None and percent != self._brightness and self._mqtt:
+                self._mqtt.led_brightness_state(self.device_id, percent)
+            self._brightness = percent
         elif isinstance(state, SwitchState) and state.key == self._mute_key:
             # The first state is not a change: what Core asked for must not be overwritten by it
             changed = self._switch_on is not None and state.state != self._switch_on
@@ -194,6 +210,23 @@ class VoiceDevice:
             self.client.switch_command(self._mute_key, self._muted)
         if self._mqtt:
             self._mqtt.mute_state(self.device_id, self._muted)
+
+    def set_led_brightness(self, payload: str) -> None:
+        if self._brightness_key is None:
+            return
+        try:
+            percent = max(0, min(100, int(payload)))
+        except ValueError:
+            log.warning("%s: invalid LED brightness %r", self.device_id, payload)
+            return
+        self._brightness = percent
+        self.client.number_command(self._brightness_key, percent)
+        if self._mqtt:
+            self._mqtt.led_brightness_state(self.device_id, percent)
+
+    def set_notifications(self, payload: str) -> None:
+        if self._notification_key is not None:
+            self.client.switch_command(self._notification_key, payload.lower() in ("true", "1"))
 
     # ── Voice pipeline ───────────────────────────────────────────────────
 
