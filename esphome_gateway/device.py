@@ -68,6 +68,7 @@ class VoiceDevice:
         self._media = media
         self._mqtt = mqtt
         self._opening_mic = False
+        self._follow_up_until = 0.0
         self._sending_sound = False
         self._sound_ends = 0.0
         self._announcing = asyncio.Lock()
@@ -242,6 +243,11 @@ class VoiceDevice:
 
     async def handle_start(self, conversation_id, flags, audio_settings, wake_word_phrase) -> int:
         self._cancel_turn()
+        # Without a wake word it is the talk button, unless Core has just asked for the microphone
+        follow_up = asyncio.get_running_loop().time() < self._follow_up_until
+        self._follow_up_until = 0.0
+        if not wake_word_phrase and not follow_up and self._mqtt:
+            self._mqtt.ptt_pressed(self.device_id)
         if self._muted:
             log.info("%s: muted, ignoring %s", self.device_id, wake_word_phrase or "the button")
             self.client.send_voice_assistant_event(Event.VOICE_ASSISTANT_RUN_START, None)
@@ -449,10 +455,13 @@ class VoiceDevice:
         url = self._media.add(_LISTEN_SILENCE, SAMPLE_RATE, self._local_address)
         self._expect_fetch(url)
         self._opening_mic = True
+        # The device starts the pipeline right after the silence, which may be after this call returns
+        self._follow_up_until = asyncio.get_running_loop().time() + _LISTEN_TIMEOUT_S
         try:
             await self.client.send_voice_assistant_announcement_await_response(
                 url, _LISTEN_TIMEOUT_S, start_conversation=True)
         except (APIConnectionError, asyncio.TimeoutError) as exc:
             log.warning("%s: could not open the microphone: %s", self.device_id, exc)
+            self._follow_up_until = 0.0
         finally:
             self._opening_mic = False

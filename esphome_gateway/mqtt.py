@@ -82,6 +82,10 @@ class MqttLink:
     def playback_done(self, device_id: str) -> None:
         self._publish(device_id, "playback_done", "")
 
+    def ptt_pressed(self, device_id: str) -> None:
+        """The talk button, as a Hannah satellite reports it. Core ends a ringing alarm then."""
+        self._publish(device_id, "ptt_pressed", "{}")
+
     def play_asset_result(self, device_id: str, asset_id: str, ok: bool) -> None:
         self._publish(device_id, "play_asset/result", json.dumps({"asset_id": asset_id, "ok": ok}))
 

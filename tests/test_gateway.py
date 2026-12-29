@@ -237,6 +237,27 @@ def test_listen_opens_the_microphone_without_reporting_a_playback():
     asyncio.run(scenario())
 
 
+def test_the_talk_button_is_reported_but_not_a_wake_word_or_a_follow_up():
+    async def scenario():
+        device, _, client = make_device(
+            Feature.VOICE_ASSISTANT | Feature.ANNOUNCE | Feature.START_CONVERSATION)
+        device._mqtt = MagicMock()
+        client.send_voice_assistant_announcement_await_response = AsyncMock()
+        await device.handle_start("c", 0, None, "hey")
+        await device.listen()
+        await device.handle_start("c", 0, None, None)  # the follow-up Core asked for
+        device._mqtt.ptt_pressed.assert_not_called()
+        await device.handle_start("c", 0, None, None)
+        device._mqtt.ptt_pressed.assert_called_once_with("aabb")
+        device._mqtt.reset_mock()
+        device._muted = True
+        await device.handle_start("c", 0, None, None)  # still ends an alarm
+        device._mqtt.ptt_pressed.assert_called_once_with("aabb")
+        device._cancel_turn()
+
+    asyncio.run(scenario())
+
+
 def test_volume_and_mute_reach_the_device():
     async def scenario():
         device, core, client = make_device()
