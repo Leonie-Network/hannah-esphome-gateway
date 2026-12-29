@@ -26,6 +26,7 @@ substitutions:
 
 esphome:
   name: ${name}
+  min_version: 2026.9.0
   on_boot:
     priority: -100 # LEDs: only now the ring may be written to, earlier it crashes
     then:
@@ -65,7 +66,7 @@ api:
 
 ota:
   - platform: esphome
-    password: !secret ota_password
+    encryption: # uses the API key
 
 wifi:
   ssid: !secret wifi_ssid
@@ -248,7 +249,7 @@ light:
     pin: ${pin_ring}
     num_leds: ${ring_leds}
     chipset: WS2812
-    rgb_order: GRB
+    channel_colors: GRB
     gamma_correct: 1.0
     default_transition_length: 0s
     effects:
