@@ -198,12 +198,13 @@ light:
     gamma_correct: 1.0
     default_transition_length: 0s
     effects:
-      - pulse:
+      # ESPHome's own pulse effect would override the brightness set in Hannah
+      - addressable_lambda: # breathing between 25 and 100 % of the colour
           name: Pulse
-          transition_length: 1s
-          update_interval: 1s
-          min_brightness: 25%
-          max_brightness: 100%
+          update_interval: 20ms
+          lambda: |-
+            const float level = 0.625f + 0.375f * sinf(2 * PI * (millis() % 2000) / 2000.0f);
+            it.all() = Color(current_color.r * level, current_color.g * level, current_color.b * level);
       - addressable_lambda: # a short arc going round, one turn in 1.6 s
           name: Spin
           update_interval: 20ms
