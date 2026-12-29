@@ -203,8 +203,9 @@ light:
           name: Pulse
           update_interval: 20ms
           lambda: |-
-            const float level = 0.625f + 0.375f * sinf(2 * PI * (millis() % 2000) / 2000.0f);
-            it.all() = Color(current_color.r * level, current_color.g * level, current_color.b * level);
+            const float level = 0.625f + 0.375f * sinf(6.2832f * (millis() % 2000) / 2000.0f);
+            it.all() = Color(static_cast<uint8_t>(current_color.r * level), static_cast<uint8_t>(current_color.g * level),
+                             static_cast<uint8_t>(current_color.b * level));
       - addressable_lambda: # a short arc going round, one turn in 1.6 s
           name: Spin
           update_interval: 20ms
