@@ -31,7 +31,7 @@ python main.py --probe               # checks the connection to your devices, ne
 python main.py
 ```
 
-With Docker, using the published image (`latest` follows `main`):
+With Docker, using the published image (`latest` is the last release, `dev` the last build from a branch):
 
 ```bash
 docker run -d --restart unless-stopped -p 8098:8098 -p 8099:8099 -v /path/to/config:/config ghcr.io/leonie-network/hannah-esphome-gateway
