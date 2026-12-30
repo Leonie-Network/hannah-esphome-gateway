@@ -6,6 +6,7 @@ import base64
 import binascii
 import hmac
 import logging
+import os
 from html import escape
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -90,6 +91,13 @@ def _secret(name: str, label: str, value: str, fixed) -> str:
     hint = f"{label} gesetzt" if value else label
     return (f'<input type="password" name="{name}" placeholder="{hint}" autocomplete="new-password"'
             f'{" disabled" if fixed else ""}>')
+
+
+def _save_error(exc: OSError) -> str:
+    """Names the folder: a missing one means that no volume is mounted there."""
+    folder = os.path.dirname(exc.filename or "") or "/config"
+    return (f"Speichern fehlgeschlagen: {exc.strerror} ({folder}). "
+            f"Ist auf {folder} ein Volume eingehängt und beschreibbar?")
 
 
 def _status(connected: bool) -> str:
@@ -203,7 +211,7 @@ class WebUi:
             self._store.save(device)
         except OSError as exc:
             log.error("Cannot save the device: %s", exc)
-            return await self._page(f"Speichern fehlgeschlagen: {exc.strerror}. Ist das Volume beschreibbar?")
+            return await self._page(_save_error(exc))
         await self._manager.apply(device)
         raise web.HTTPSeeOther("/")
 
@@ -215,7 +223,7 @@ class WebUi:
             self._store.remove(host)
         except OSError as exc:
             log.error("Cannot remove the device: %s", exc)
-            return await self._page(f"Speichern fehlgeschlagen: {exc.strerror}. Ist das Volume beschreibbar?")
+            return await self._page(_save_error(exc))
         await self._manager.remove(host)
         raise web.HTTPSeeOther("/")
 
@@ -275,7 +283,7 @@ class WebUi:
             save(*values)
         except OSError as exc:
             log.error("Cannot save the settings: %s", exc)
-            return f"Speichern fehlgeschlagen: {exc.strerror}. Ist das Volume beschreibbar?"
+            return _save_error(exc)
         return ""
 
     async def _settle(self, connected) -> None:
